@@ -15,14 +15,14 @@
   "dependencies": {
     "@atproto/api": "^0.20.44",
     "@bsky/jetstream": "^1.0.0",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "cheerio": "^1.2.0",
     "deep-object-diff": "^1.1.9",
     "diff": "^9.0.0",
     "discord.js": "^14.28.1",
-    "emusks": "^2.3.20",
+    "emusks": "^2.3.24",
     "express": "^5.3.0",
-    "puppeteer": "^25.18.1",
+    "puppeteer": "^25.19.0",
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
     "socket.io": "^4.8.4"
