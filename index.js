@@ -19,7 +19,7 @@ import axios from "axios";
 const newslettersURL = "https://toby.fangamer.com";
 const twitterAccounts = { "39157744": "Toby Fox", "1148644417": "UNDERTALE/DELTARUNE" };
 const bskyAccounts = { "did:plc:vshnclkqqguyg6xcz6q7g65k": "Toby Fox", "did:plc:ac4wblywohiikyarecf3ddpc": "UNDERTALE/DELTARUNE" };
-const stateSchema = { newsletters: null, pages: {}, twitter: {}, bsky: {}, bskyCursor: null, rolesMessage: null, queue: [], manualQueue: [] };
+const stateSchema = { newsletters: null, pages: {}, twitter: {}, bskyCursor: null, rolesMessage: null, queue: [], manualQueue: [] };
 const app = express();
 const server = createServer(app);
 const io = new Server(server);
