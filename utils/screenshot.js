@@ -3,9 +3,10 @@ import { randomUUID } from "node:crypto";
 import puppeteer from 'puppeteer-extra';
 import { mkdirSync } from "node:fs";
 puppeteer.use(StealthPlugin());
+let queue = Promise.resolve();
 
-export default async function screenshot(url, { filename = `${randomUUID()}`, width = 1920, height = 1080, fullPage = false, timeout, element, cookies, evalme, progress = (data, error) => { } }) {
-    mkdirSync("./screenshots/", { recursive: true })
+async function takeScreenshot(url, { filename = `${randomUUID()}`, width = 1920, height = 1080, fullPage = false, timeout, element, cookies, evalme, progress = (data, error) => { } }) {
+    mkdirSync("./screenshots/", { recursive: true });
     progress("launching...");
     const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled'] });
     if (cookies) {
@@ -52,4 +53,10 @@ export default async function screenshot(url, { filename = `${randomUUID()}`, wi
         progress("closing browser...");
         await browser.close();
     };
+};
+
+export default function screenshot(url, options = {}) {
+    const task = queue.then(() => takeScreenshot(url, options));
+    queue = task.catch(() => { });
+    return task;
 };

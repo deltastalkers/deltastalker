@@ -1,6 +1,6 @@
 {
   "name": "deltastalker",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "license": "AGPL-3.0-only",
   "author": {
     "name": "luluontheweb",
@@ -14,15 +14,17 @@
   },
   "dependencies": {
     "@atproto/api": "^0.20.44",
-    "axios": "^1.20.0",
+    "@bsky/jetstream": "^1.0.0",
+    "axios": "^1.21.1",
     "cheerio": "^1.2.0",
     "deep-object-diff": "^1.1.9",
-    "discord.js": "^14.27.0",
-    "emusks": "^2.3.9",
-    "express": "^5.2.1",
-    "puppeteer": "^25.11.0",
+    "diff": "^9.0.0",
+    "discord.js": "^14.28.1",
+    "emusks": "^2.3.20",
+    "express": "^5.3.0",
+    "puppeteer": "^25.18.1",
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
-    "socket.io": "^4.8.3"
+    "socket.io": "^4.8.4"
   }
 }

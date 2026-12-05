@@ -1,7 +1,9 @@
 import { Client, Events, GatewayIntentBits, ActivityType, ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags } from 'discord.js';
-import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from "node:fs";
+import { sha256sum, validateCredentials, validateURL, url256sum } from "./utils/hash.js";
+import { Jetstream, websocketTransport } from '@bsky/jetstream';
 import { AtpAgent, RichText } from '@atproto/api';
+import generateDiffFile from "./utils/diff.js";
 import screenshot from "./utils/screenshot.js";
 import { createServer } from "node:http";
 import { diff } from 'deep-object-diff';
@@ -17,7 +19,7 @@ import axios from "axios";
 const newslettersURL = "https://toby.fangamer.com";
 const twitterAccounts = { "39157744": "Toby Fox", "1148644417": "UNDERTALE/DELTARUNE" };
 const bskyAccounts = { "did:plc:vshnclkqqguyg6xcz6q7g65k": "Toby Fox", "did:plc:ac4wblywohiikyarecf3ddpc": "UNDERTALE/DELTARUNE" };
-const stateSchema = { newsletters: null, pages: {}, twitter: {}, bsky: {}, rolesMessage: null, queue: [] };
+const stateSchema = { newsletters: null, pages: {}, twitter: {}, bsky: {}, bskyCursor: null, rolesMessage: null, queue: [], manualQueue: [] };
 const app = express();
 const server = createServer(app);
 const io = new Server(server);
@@ -25,7 +27,7 @@ const io = new Server(server);
 // essentials
 const { version } = JSON.parse(readFileSync("package.json", "utf8"));
 const config = JSON.parse(readFileSync("config.json", "utf8"));
-const session = { start: new Date().toISOString(), lastCheck: null, checks: { newsletters: 0, pages: 0, twitter: 0, bluesky: 0 }, errors: { newsletters: 0, pages: 0, twitter: 0, bluesky: 0, others: 0 }, version };
+const session = { start: new Date().toISOString(), lastCheck: null, checks: { newsletters: 0, pages: 0, twitter: 0 }, errors: { newsletters: 0, pages: 0, twitter: 0, bluesky: 0, others: 0 }, version };
 const state = existsSync("state.json") ? { ...stateSchema, ...JSON.parse(readFileSync("state.json", "utf8")) } : stateSchema;
 let changesMade = false;
 const saveState = () => {
@@ -33,7 +35,6 @@ const saveState = () => {
     writeFileSync("state.json", JSON.stringify(state, null, 2));
     changesMade = false;
 };
-const sha256sum = data => createHash('sha256').update(data).digest('hex');
 const parseError = error => error ? (({ message, stack }) => ({ message, stack }))(error) : error;
 const logger = new Logger({
     maxLogs: config.maxLogs || 100,
@@ -151,7 +152,7 @@ const postHandler = async () => {
         if (socials.includes("twitter")) {
             try {
                 const mediaIds = [];
-                if (media) {
+                if (image) {
                     const twitterMedia = await twitter.media.create(image);
                     mediaIds.push(twitterMedia.media_id);
                 };
@@ -172,7 +173,7 @@ const postHandler = async () => {
                     text: rt.text,
                     facets: rt.facets
                 };
-                if (media) {
+                if (image) {
                     const upload = await bsky.uploadBlob(image, { encoding: "image/png" });
                     record.embed = {
                         $type: 'app.bsky.embed.images',
@@ -237,167 +238,239 @@ const checkNewsletters = async () => {
 };
 
 const checkPages = async () => {
-    for (const { url, name, settings } of config.pages) {
-        try {
-            const page = await axios.get(url).then(r => r.data);
-            const pageSha256 = sha256sum(page);
-            const firstCheck = state.pages[url] == null;
-            if (pageSha256 !== state.pages[url]) {
-                logger.log(`Page ${url} updated!`, { cat: 5 });
-                const screenshotPath = await screenshot(url, { progress: screenshotLog, ...settings });
-                const { discord, socials } = posts.page({ firstCheck, url, name, image: screenshotPath });
-                const channel = await getChannel(config.channels.pages);
-                const message = await channel.send({ content: `-# ||<@&${config.roles.pages[0]}>||`, ...discord });
-                message.crosspost().catch(() => { });
-                post(...socials);
-                state.pages[url] = pageSha256;
-                changesMade = true;
+    try {
+        mkdirSync("./pages/", { recursive: true });
+        const extractBody = (html) => {
+            if (!html) return null;
+            try {
+                const $ = cheerio.load(html);
+                $('script, style, noscript').remove();
+                return $('body').html()?.trim() || null;
+            } catch {
+                return null;
             };
-        } catch (error) {
-            logger.log(`Error checking page ${name}`, { error, cat: 5 });
-            session.errors.pages++;
         };
-    };
-    session.checks.pages++;
-};
-
-const checkTwitter = async () => {
-    const cookies = [{ name: 'auth_token', value: process.env.TWITTER_AUTH, domain: '.x.com', path: '/', httpOnly: true, secure: true, sameSite: 'None' }, { name: "night_mode", value: "2", domain: ".x.com", path: "/" }];
-    for (const account in twitterAccounts) {
-        if (!state.twitter[account]) state.twitter[account] = { profile: null, tweets: null };
-        try {
-            const profile = await twitter.users.get(account);
-            const profileInfo = (({ name, username, description, banner, url, location, birthdate, profile_picture }) => ({ name, username, description, banner, url, location, birthdate, profile_picture }))(profile);
-            if (!profileInfo.username) throw new Error(`Invalid profile: ${JSON.stringify(profile)}`);
-            const firstProfileCheck = state.twitter[account].profile == null;
-            if (firstProfileCheck) state.twitter[account].profile = {};
-            const changes = diff(state.twitter[account].profile, profileInfo);
-            if (Object.keys(changes).length > 0) {
-                logger.log(`${twitterAccounts[account]}'s Twitter profile ${firstProfileCheck ? "initial sync" : `updated! (${Object.keys(changes).join(", ")})`}\n${JSON.stringify(changes)}`, { cat: 6 });
-                const url = `https://x.com/${profileInfo.username}`;
-                const profileScreenshot = await screenshot(url, { progress: screenshotLog, element: 'div:has(> div > [data-testid="UserName"])', cookies });
-                const { discord, socials } = posts.twitterProfile({ name: twitterAccounts[account], firstProfileCheck, url, image: profileScreenshot });
-                const channel = await getChannel(config.channels.twitter);
-                const message = await channel.send({ content: `-# ||<@&${config.roles.twitter[0]}>||`, ...discord });
-                message.crosspost().catch(() => { });
-                post(...socials);
-                state.twitter[account].profile = profileInfo;
-                changesMade = true;
-            };
-        } catch (error) {
-            logger.log(`Error checking Twitter profile for ${twitterAccounts[account]}`, { error, cat: 6 });
-            session.errors.twitter++;
-        };
-
-        try {
-            const { tweets = [] } = (await twitter.users.replies(account)) || {};
-            const validateTweet = tweet => tweet.retweeting == null && String(tweet.user?.id) === account && Date.now() - new Date(tweet.created_at).getTime() < config.maxAge * 1000;
-            const firstTweetCheck = state.twitter[account].tweets == null;
-            if (firstTweetCheck) {
-                state.twitter[account].tweets = [];
-                const matching = tweets.filter(validateTweet);
-                if (matching.length > 1) {
-                    state.twitter[account].tweets.push(...matching.slice(1).map(t => t.id));
+        for (const { url, name, settings } of config.pages) {
+            try {
+                const page = await axios.get(url).then(r => r.data);
+                const pageSha256 = sha256sum(page);
+                const cachePath = `./pages/${pageSha256}`;
+                if (!existsSync(cachePath)) writeFileSync(cachePath, page);
+                const firstCheck = state.pages[url] == null;
+                if (pageSha256 !== state.pages[url]) {
+                    logger.log(`Page ${name} updated! (${state.pages[url]} > ${pageSha256})`, { cat: 5 });
+                    const oldPath = `./pages/${state.pages[url]}`;
+                    const oldPage = (!firstCheck && existsSync(oldPath)) ? readFileSync(oldPath, "utf8") : null;
+                    let diffUuid = null;
+                    if (oldPage) {
+                        diffUuid = generateDiffFile(oldPage, page, "index.html", {
+                            url,
+                            oldHash: state.pages[url],
+                            newHash: pageSha256,
+                            timestamp: new Date().toISOString()
+                        });
+                        logger.log(`[${url}] Diff: https://deltastalkers.fyi/diff/?id=${diffUuid}`, { cat: 5 });
+                    };
+                    const oldBody = extractBody(oldPage);
+                    const newBody = extractBody(page);
+                    const bodyChanged = (!oldBody || !newBody) ? true : (oldBody !== newBody);
+                    const screenshotPath = await screenshot(url, { progress: screenshotLog, ...settings });
+                    const { discord, socials } = posts.page({ firstCheck, url, name, diffUuid, image: screenshotPath });
+                    const channel = await getChannel(config.channels.pages);
+                    const message = await channel.send({ content: `-# ||<@&${config.roles.pages[0]}>||`, ...discord });
+                    if (firstCheck || bodyChanged) {
+                        if (!firstCheck) logger.log(`Body of ${name} updated!`, { cat: 5 });
+                        message.crosspost().catch(() => { });
+                        post(...socials);
+                    } else {
+                        logger.log(`Body of ${name} didn't update. Please manually approve the post.`, { cat: 5 });
+                        const postObj = { content: socials[0], media: socials[1], socials: ["twitter", "bsky"], name, url, diff: diffUuid, timestamp: Date.now() };
+                        state.manualQueue.push(postObj);
+                        getChannel(config.channels.logs).then(channel => channel.send(posts.discordLog(`**Body of ${name} didn't update. Please manually approve the post.**\n[View changes (diff)](https://deltastalkers.fyi/diff/?id=${diffUuid})\n-# ||${config.developerPing}||`, postObj))).catch(() => { });
+                    };
+                    state.pages[url] = pageSha256;
                     changesMade = true;
                 };
+            } catch (error) {
+                logger.log(`Error checking page ${name}`, { error, cat: 5 });
+                session.errors.pages++;
             };
-            for (let i = tweets.length - 1; i >= 0; i--) {
-                const tweet = tweets[i];
-                if (validateTweet(tweet) && !state.twitter[account].tweets.includes(tweet.id)) {
-                    const url = `https://x.com/i/status/${tweet.id}`;
-                    logger.log(`New tweet by ${twitterAccounts[account]}! ${url}`, { cat: 6 });
-                    const tweetScreenshot = await screenshot(url, { progress: screenshotLog, element: 'article[data-testid="tweet"]', cookies });
-                    const { discord, socials } = posts.twitterPost({ firstTweetCheck, name: twitterAccounts[account], url, image: tweetScreenshot });
+        };
+        session.checks.pages++;
+    } catch (error) {
+        logger.log("Error checking pages", { error, cat: 5 });
+        session.errors.pages++;
+    };
+};
+
+const bannerCache = new Map();
+const checkTwitter = async () => {
+    try {
+        const cookies = [{ name: 'auth_token', value: process.env.TWITTER_AUTH, domain: '.x.com', path: '/', httpOnly: true, secure: true, sameSite: 'None' }, { name: "night_mode", value: "2", domain: ".x.com", path: "/" }];
+        for (const account in twitterAccounts) {
+            if (!state.twitter[account]) state.twitter[account] = { profile: null, tweets: null };
+            try {
+                const profile = await twitter.users.get(account);
+                const profileInfo = (({ name, username, description, banner, url, location, birthdate, profile_picture }) => ({ name, username, description, banner, url, location, birthdate, profile_picture }))(profile);
+                if (!profileInfo.banner) {
+                    profileInfo.banner = null;
+                } else if (validateURL(profileInfo.banner)) {
+                    try {
+                        const cached = bannerCache.get(profileInfo.banner);
+                        const bannerSha256 = cached ?? await url256sum(profileInfo.banner);
+                        bannerCache.set(profileInfo.banner, bannerSha256);
+                        profileInfo.banner = bannerSha256;
+                    } catch (error) {
+                        logger.log(`Failed to fetch banner for ${twitterAccounts[account]}: ${profileInfo.banner}`, { error, cat: 6 });
+                        profileInfo.banner = state.twitter[account].profile?.banner || null;
+                    };
+                };
+                if (!profileInfo.username) throw new Error(`Invalid profile: ${JSON.stringify(profile)}`);
+                const firstProfileCheck = state.twitter[account].profile == null;
+                if (firstProfileCheck) state.twitter[account].profile = {};
+                const changes = diff(state.twitter[account].profile, profileInfo);
+                if (Object.keys(changes).length > 0) {
+                    logger.log(`${twitterAccounts[account]}'s Twitter profile ${firstProfileCheck ? "initial sync" : `updated! (${Object.keys(changes).join(", ")})`}\n${JSON.stringify(changes)}`, { cat: 6 });
+                    const url = `https://x.com/${profileInfo.username}`;
+                    const profileScreenshot = await screenshot(url, { progress: screenshotLog, element: 'div:has(> div > [data-testid="UserName"])', cookies });
+                    const { discord, socials } = posts.twitterProfile({ name: twitterAccounts[account], firstProfileCheck, url, image: profileScreenshot });
                     const channel = await getChannel(config.channels.twitter);
                     const message = await channel.send({ content: `-# ||<@&${config.roles.twitter[0]}>||`, ...discord });
                     message.crosspost().catch(() => { });
-                    post(...socials, ["bsky"]);
-                    twitter.tweets.retweet(tweet.id).catch(error => {
-                        if (error.message.includes("You have already retweeted this Tweet.")) return;
-                        logger.log(`Error retweeting tweet ${tweet.id} by ${twitterAccounts[account]}`, { error, cat: 6 });
-                        session.errors.twitter++;
-                    });
-                    state.twitter[account].tweets.push(tweet.id);
+                    post(...socials);
+                    state.twitter[account].profile = profileInfo;
                     changesMade = true;
                 };
+            } catch (error) {
+                logger.log(`Error checking Twitter profile for ${twitterAccounts[account]}`, { error, cat: 6 });
+                session.errors.twitter++;
             };
-        } catch (error) {
-            logger.log(`Error checking ${twitterAccounts[account]}'s Tweets`, { error, cat: 6 });
-            session.errors.twitter++;
+
+            try {
+                const { tweets = [] } = (await twitter.users.replies(account)) || {};
+                const validateTweet = tweet => tweet.retweeting == null && String(tweet.user?.id) === account && Date.now() - new Date(tweet.created_at).getTime() < config.maxAge * 1000;
+                const firstTweetCheck = state.twitter[account].tweets == null;
+                if (firstTweetCheck) {
+                    state.twitter[account].tweets = [];
+                    const matching = tweets.filter(validateTweet);
+                    if (matching.length > 1) {
+                        state.twitter[account].tweets.push(...matching.slice(1).map(t => t.id));
+                        changesMade = true;
+                    };
+                };
+                for (let i = tweets.length - 1; i >= 0; i--) {
+                    const tweet = tweets[i];
+                    if (validateTweet(tweet) && !state.twitter[account].tweets.includes(tweet.id)) {
+                        const url = `https://x.com/i/status/${tweet.id}`;
+                        logger.log(`New tweet by ${twitterAccounts[account]}! ${url}`, { cat: 6 });
+                        const tweetScreenshot = await screenshot(url, { progress: screenshotLog, element: 'article[data-testid="tweet"]', cookies });
+                        const { discord, socials } = posts.twitterPost({ firstTweetCheck, name: twitterAccounts[account], url, image: tweetScreenshot });
+                        const channel = await getChannel(config.channels.twitter);
+                        const message = await channel.send({ content: `-# ||<@&${config.roles.twitter[0]}>||`, ...discord });
+                        message.crosspost().catch(() => { });
+                        post(...socials, ["bsky"]);
+                        twitter.tweets.retweet(tweet.id).catch(error => {
+                            if (error.message.includes("You have already retweeted this Tweet.")) return;
+                            logger.log(`Error retweeting tweet ${tweet.id} by ${twitterAccounts[account]}`, { error, cat: 6 });
+                            session.errors.twitter++;
+                        });
+                        state.twitter[account].tweets.push(tweet.id);
+                        changesMade = true;
+                    };
+                };
+            } catch (error) {
+                logger.log(`Error checking ${twitterAccounts[account]}'s Tweets`, { error, cat: 6 });
+                session.errors.twitter++;
+            };
         };
+        session.checks.twitter++;
+    } catch (error) {
+        logger.log(`Error checking Twitter`, { error, cat: 6 });
+        session.errors.twitter++;
     };
-    session.checks.twitter++;
 };
 
-const checkBluesky = async () => {
-    const evalme = async (page) => {
-        await page.goto('https://bsky.app/');
-        await page.evaluate((ACCOUNT) => localStorage.setItem('BSKY_STORAGE', JSON.stringify({ colorMode: "dark", darkTheme: "dark", session: { accounts: [ACCOUNT], currentAccount: ACCOUNT }, reminders: {}, languagePrefs: { primaryLanguage: "en", contentLanguages: ["en"], postLanguage: "en", postLanguageHistory: ["en"], appLanguage: "en" }, requireAltTextEnabled: false, largeAltBadgeEnabled: false, externalEmbeds: {}, mutedThreads: [], invites: { copiedInvites: [] }, onboarding: { step: "Home" }, hiddenPosts: [], pdsAddressHistory: [], disableHaptics: false, disableAutoplay: false, kawaii: false, hasCheckedForStarterPack: true, subtitlesEnabled: true, trendingDisabled: false, trendingVideoDisabled: false })), { service: "https://bsky.social/", signupQueued: false, pdsUrl: "https://fibercap.us-west.host.bsky.network/", isSelfHosted: false, ...bsky.session });
-    };
-    for (const account in bskyAccounts) {
-        if (!state.bsky[account]) state.bsky[account] = { profile: null, posts: null };
-        try {
-            const profile = await bsky.getProfile({ actor: account });
-            const profileInfo = (({ handle, displayName, avatar, description, banner }) => ({ handle, displayName, avatar, description, banner }))(profile.data);
-            if (!profileInfo.handle) throw new Error(`Invalid profile: ${JSON.stringify(profile)}`);
-            const firstProfileCheck = state.bsky[account].profile == null;
-            if (firstProfileCheck) state.bsky[account].profile = {};
-            const changes = diff(state.bsky[account].profile, profileInfo);
-            if (Object.keys(changes).length > 0) {
-                logger.log(`Bluesky profile for ${bskyAccounts[account]} ${firstProfileCheck ? "initial sync" : `updated! (${Object.keys(changes).join(", ")})`}\n${JSON.stringify(changes)}`, { cat: 7 });
-                const url = `https://bsky.app/profile/${profileInfo.handle}`;
-                const profileScreenshot = await screenshot(url, { progress: screenshotLog, element: 'div:has(> div > [data-testid="userBannerImage"])', evalme });
-                const { discord, socials } = posts.bskyProfile({ name: bskyAccounts[account], firstProfileCheck, url, image: profileScreenshot });
-                const channel = await getChannel(config.channels.bluesky);
-                const message = await channel.send({ content: `-# ||<@&${config.roles.bluesky[0]}>||`, ...discord });
-                message.crosspost().catch(() => { });
-                post(...socials);
-                state.bsky[account].profile = profileInfo;
-                changesMade = true;
-            };
-        } catch (error) {
-            logger.log(`Error checking ${bskyAccounts[account]}'s Bluesky profile`, { error, cat: 7 });
-            session.errors.bluesky++;
+const jetstream = new Jetstream('https://jetstream.us-east.bsky.network');
+const liveTransport = websocketTransport({
+    idleTimeoutMs: false,
+    onConnect: () => logger.log("Connected to Bluesky Jetstream!", { cat: 7 }),
+    onDisconnect: () => logger.log("Disconnected from Bluesky Jetstream", { cat: 7 }),
+    onReconnect: (error, { attempt }) => {
+        logger.log(`Reconnecting to Jetstream (attempt ${attempt + 1})`, { error, cat: 7 });
+        session.errors.bluesky++;
+    },
+});
+const runBluesky = async () => {
+    try {
+        const evalme = async (page) => {
+            await page.goto('https://bsky.app/');
+            await page.evaluate((ACCOUNT) => localStorage.setItem('BSKY_STORAGE', JSON.stringify({ colorMode: "dark", darkTheme: "dark", session: { accounts: [ACCOUNT], currentAccount: ACCOUNT }, reminders: {}, languagePrefs: { primaryLanguage: "en", contentLanguages: ["en"], postLanguage: "en", postLanguageHistory: ["en"], appLanguage: "en" }, requireAltTextEnabled: false, largeAltBadgeEnabled: false, externalEmbeds: {}, mutedThreads: [], invites: { copiedInvites: [] }, onboarding: { step: "Home" }, hiddenPosts: [], pdsAddressHistory: [], disableHaptics: false, disableAutoplay: false, kawaii: false, hasCheckedForStarterPack: true, subtitlesEnabled: true, trendingDisabled: false, trendingVideoDisabled: false })), { service: "https://bsky.social/", signupQueued: false, pdsUrl: bsky.pdsUrl?.toString() || "https://fibercap.us-west.host.bsky.network/", isSelfHosted: false, ...bsky.session });
         };
-
-        try {
-            const authorFeed = await bsky.getAuthorFeed({ actor: account });
-            const validateEntry = entry => entry.post?.author?.did === account && Date.now() - new Date(entry.post?.indexedAt).getTime() < config.maxAge * 1000;
-            const authorPosts = authorFeed.data?.feed ?? [];
-            const firstPostCheck = state.bsky[account].posts == null;
-            if (firstPostCheck) {
-                state.bsky[account].posts = [];
-                const matching = authorPosts.filter(validateEntry);
-                if (matching.length > 1) {
-                    state.bsky[account].posts.push(...matching.slice(1).map(entry => entry.post?.uri));
-                    changesMade = true;
-                };
-            };
-            for (let i = authorPosts.length - 1; i >= 0; i--) {
-                const entry = authorPosts[i];
-                if (validateEntry(entry) && !state.bsky[account].posts.includes(entry.post?.uri)) {
-                    const url = `https://bsky.app/profile/${entry.post?.author?.handle}/post/${entry.post?.uri.split('/').pop()}`;
-                    logger.log(`New Bluesky post by ${bskyAccounts[account]}! ${url}`, { cat: 7 });
-                    const postScreenshot = await screenshot(url, { progress: screenshotLog, element: `[data-testid="postThreadItem-by-${entry.post?.author?.handle}"]`, evalme });
-                    const { discord, socials } = posts.bskyPost({ firstPostCheck, name: bskyAccounts[account], url, image: postScreenshot })
-                    const channel = await getChannel(config.channels.bluesky);
-                    const message = await channel.send({ content: `-# ||<@&${config.roles.bluesky[0]}>||`, ...discord });
-                    message.crosspost().catch(() => { });
-                    post(...socials, ["twitter"]);
-                    bsky.repost(entry.post.uri, entry.post.cid).catch(error => {
-                        logger.log(`Error reposting Bluesky post by ${bskyAccounts[account]}`, { error, cat: 7 });
+        let handleQueue = Promise.resolve();
+        while (true) {
+            try {
+                const stream = jetstream.live({
+                    kinds: ["commit"],
+                    dids: Object.keys(bskyAccounts),
+                    liveTransport,
+                    cursor: { load: () => state.bskyCursor ?? undefined },
+                    onInfo: (info) => logger.log(`Jetstream info (${info.name}): ${info.message || ""}`, { cat: 7 }),
+                    onError: (error) => {
+                        logger.log("Jetstream error", { error, cat: 7 });
                         session.errors.bluesky++;
+                    }
+                });
+                try {
+                    for await (const evt of stream) handleQueue = handleQueue.then(async () => {
+                        try {
+                            if ((evt.commit.collection === "app.bsky.actor.profile" && evt.commit.operation === "update") || evt.commit.collection === "app.bsky.actor.link") { // profile updates
+                                logger.log(`Bluesky profile for ${bskyAccounts[evt.did]} updated!`, { cat: 7 });
+                                const url = `https://bsky.app/profile/${config.bskyHandles[evt.did]}`;
+                                const profileScreenshot = await screenshot(url, { progress: screenshotLog, element: 'div:has(> div > [data-testid="userBannerImage"])', evalme });
+                                const { discord, socials } = posts.bskyProfile({ name: bskyAccounts[evt.did], url, image: profileScreenshot });
+                                const channel = await getChannel(config.channels.bluesky);
+                                const message = await channel.send({ content: `-# ||<@&${config.roles.bluesky[0]}>||`, ...discord });
+                                message.crosspost().catch(() => { });
+                                post(...socials);
+                            } else if (evt.commit.collection === "app.bsky.feed.post" && evt.commit.operation === "create") { // new posts
+                                const url = `https://bsky.app/profile/${config.bskyHandles[evt.did]}/post/${evt.commit.rkey}`;
+                                logger.log(`New Bluesky post by ${bskyAccounts[evt.did]}! ${url}`, { cat: 7 });
+                                const postScreenshot = await screenshot(url, { progress: screenshotLog, element: `[data-testid="postThreadItem-by-${config.bskyHandles[evt.did]}"]`, evalme });
+                                const { discord, socials } = posts.bskyPost({ name: bskyAccounts[evt.did], url, image: postScreenshot })
+                                const channel = await getChannel(config.channels.bluesky);
+                                const message = await channel.send({ content: `-# ||<@&${config.roles.bluesky[0]}>||`, ...discord });
+                                message.crosspost().catch(() => { });
+                                post(...socials, ["twitter"]);
+                                bsky.repost(`at://${evt.did}/${evt.commit.collection}/${evt.commit.rkey}`, evt.commit.cid).catch(error => {
+                                    logger.log(`Error reposting Bluesky post by ${bskyAccounts[evt.did]}`, { error, cat: 7 });
+                                    session.errors.bluesky++;
+                                });
+                            } else {
+                                logger.log(`Uncaught Jetstream event for ${bskyAccounts[evt.did]}:\n${JSON.stringify(evt)}`, { cat: 7 });
+                                getChannel(config.channels.logs).then(channel => channel.send(posts.discordLog(`**Uncaught Jetstream event for ${bskyAccounts[evt.did]}:**\n-# ||${config.developerPing}||`, evt))).catch(() => { });
+                            };
+                            state.bskyCursor = evt.seq;
+                            saveState();
+                        } catch (error) {
+                            logger.log(`Error handling Jetstream event for ${bskyAccounts[evt.did]}:\n${JSON.stringify(evt)}`, { error, cat: 7 });
+                            session.errors.bluesky++;
+                        };
                     });
-                    state.bsky[account].posts.push(entry.post?.uri);
-                    changesMade = true;
+                } finally {
+                    await handleQueue;
                 };
+                logger.log("Jetstream ended unexpectedly, restarting...", { cat: 7 });
+            } catch (error) {
+                logger.log("Fatal error in Jetstream loop, restarting in 10s", { error, cat: 7 });
+                session.errors.bluesky++;
             };
-        } catch (error) {
-            logger.log(`Error checking ${bskyAccounts[account]}'s Bluesky posts`, { error, cat: 7 });
-            session.errors.bluesky++;
+            await sleep(10);
         };
+    } catch (error) {
+        logger.log("Error on Bluesky thread", { error, cat: 7 });
+        session.errors.bluesky++;
+        runBluesky();
     };
-    session.checks.bluesky++;
 };
 
 // server
@@ -405,9 +478,7 @@ const attemptLog = {};
 const authenticate = (authHeader) => {
     if (!authHeader || !authHeader.startsWith('Basic ')) return false;
     const credentials = Buffer.from(authHeader.split(' ')[1], 'base64').toString('utf-8');
-    const inputBuf = Buffer.from(sha256sum(credentials));
-    const expectedBuf = Buffer.from(sha256sum(`${process.env.USERNAME}:${process.env.PASSWORD}`) || '');
-    return inputBuf.length === expectedBuf.length && timingSafeEqual(inputBuf, expectedBuf);
+    return validateCredentials(credentials, `${process.env.USERNAME ?? ""}:${process.env.PASSWORD ?? ""}`);
 };
 
 app.get("/health", (_, res) => res.sendStatus(200));
@@ -454,15 +525,12 @@ setInterval(() => {
 // initializer
 const check = async () => {
     try {
-        await checkNewsletters();
-        await checkPages();
-        await checkTwitter();
-        await checkBluesky();
+        await Promise.allSettled([checkNewsletters(), checkPages(), checkTwitter()]);
     } catch (error) {
         logger.log("Error in check loop", { error });
         session.errors.others++;
     } finally {
-        session.lastCheck = Date.now();
+        session.lastCheck = new Date().toISOString();
         if (changesMade) saveState();
         io.emit("SESSION", session);
         setTimeout(check, config.interval * 1000);
@@ -478,4 +546,5 @@ const check = async () => {
     await bsky.login({ identifier: process.env.BSKY_HANDLE, password: process.env.BSKY_PASSWORD });
     if (state.queue.length > 0 && !runningHandler) runningHandler = postHandler();
     check();
+    runBluesky();
 })();

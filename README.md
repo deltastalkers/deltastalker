@@ -1,4 +1,4 @@
-# [deltastalker](https://deltastalkers.github.io/)
+# [deltastalker](https://deltastalkers.fyi/)
 **a script for automatically checking activity related to Toby Fox and UNDERTALE/DELTARUNE**
 
 license: [GNU Affero General Public License v3.0](LICENSE)

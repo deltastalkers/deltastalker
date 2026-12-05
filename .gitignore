@@ -3,6 +3,8 @@ node_modules/
 screenshots/
 config.json
 state.json
+diff/
+pages/
 .test/
 logs/
 *.log

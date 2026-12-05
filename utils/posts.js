@@ -7,20 +7,20 @@ const message = ({ title, url, description, image, color }) => {
         .setColor(color)
         .setImage(`attachment://${basename(image)}`)
         .setTimestamp(Date.now())
-        .setFooter({ text: "deltastalkers.github.io", iconURL: "https://deltastalkers.github.io/trickytony.png" });
+        .setFooter({ text: "deltastalkers.fyi", iconURL: "https://deltastalkers.fyi/images/livetobyfeed.png" });
     if (url) embed.setURL(url);
     if (description) embed.setDescription(description);
     return { embeds: [embed], files: [file] };
 };
-const post = (title, url, between) => `${title} #deltarune${between ? `\n${between}` : ""}\n${url}`;
+const post = (title, url, between) => `${title} #deltarune${between ? `\n${between}` : ""}\n\n${url}`;
 export default {
     newsletter: ({ firstCheck, url, title, description, image }) => {
         const final = firstCheck ? "Last Toby Fox newsletter:" : "New Toby Fox newsletter!";
         return { socials: [post(final, url, `${title}\n${description}`), image], discord: message({ title: final, description: `# [${title}](${url})\n${description}`, image, color: 0xffff00 }) };
     },
-    page: ({ firstCheck, url, name, image }) => {
+    page: ({ firstCheck, url, name, image, diffUuid }) => {
         const final = `${name} ${firstCheck ? "currently:" : "updated!"}`;
-        return { socials: [post(final, url), image], discord: message({ title: final, url, image, color: 0x00ffff }) };
+        return { socials: [post(final, url, diffUuid ? `Changes: https://deltastalkers.fyi/diff/?id=${diffUuid}` : null), image], discord: message({ title: final, description: diffUuid ? `[View changes (diff)](https://deltastalkers.fyi/diff/?id=${diffUuid})` : null, url, image, color: 0x00ffff }) };
     },
     twitterProfile: ({ name, firstProfileCheck, url, image }) => {
         const final = `${name}'s ${firstProfileCheck ? "current Twitter profile:" : "Twitter profile updated!"}`;
@@ -30,12 +30,17 @@ export default {
         const final = `${firstTweetCheck ? "Last" : "New"} tweet by ${name}${firstTweetCheck ? ":" : "!"}`;
         return { socials: [post(final, url), image], discord: message({ title: final, url, image, color: 0x0000ff }) };
     },
-    bskyProfile: ({ name, firstProfileCheck, url, image }) => {
-        const final = `${name}'s ${firstProfileCheck ? "current Bluesky profile:" : "Bluesky profile updated!"}`;
+    bskyProfile: ({ name, url, image }) => {
+        const final = `${name}'s Bluesky profile updated!`;
         return { socials: [post(final, url), image], discord: message({ title: final, url, image, color: 0x8000ff }) };
     },
-    bskyPost: ({ firstPostCheck, name, url, image }) => {
-        const final = `${firstPostCheck ? "Last" : "New"} Bluesky post by ${name}${firstPostCheck ? ":" : "!"}`;
+    bskyPost: ({ name, url, image }) => {
+        const final = `New Bluesky post by ${name}!`;
         return { socials: [post(final, url), image], discord: message({ title: final, url, image, color: 0x0000ff }) };
     },
+    discordLog: (content, obj) => {
+        const buffer = Buffer.from(JSON.stringify(obj, null, 2), 'utf-8');
+        const attachment = new AttachmentBuilder(buffer, { name: "content.json" });
+        return { content, files: [attachment] };
+    }
 };
