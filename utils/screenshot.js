@@ -1,14 +1,22 @@
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
+import { execFile } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import puppeteer from 'puppeteer-extra';
+import { promisify } from "node:util";
 import { mkdirSync } from "node:fs";
 puppeteer.use(StealthPlugin());
-let queue = Promise.resolve();
 
+const execFileAsync = promisify(execFile);
+const moduleDir = dirname(fileURLToPath(import.meta.url));
+const scriptPath = resolve(moduleDir, "watermarker.py");
+let queue = Promise.resolve();
 async function takeScreenshot(url, { filename = `${randomUUID()}`, width = 1920, height = 1080, fullPage = false, timeout, element, cookies, evalme, progress = (data, error) => { } }) {
     mkdirSync("./screenshots/", { recursive: true });
     progress("launching...");
     const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled'] });
+    let closed = false;
     if (cookies) {
         progress("setting cookies...");
         await browser.setCookie(...cookies);
@@ -29,29 +37,38 @@ async function takeScreenshot(url, { filename = `${randomUUID()}`, width = 1920,
             progress(`waiting for ${timeout / 1000}s...`);
             await new Promise(resolve => setTimeout(resolve, timeout));
         };
+        let target = page;
         if (element) {
             progress("waiting for element to load...");
             try {
                 const el = await page.waitForSelector(element);
-                if (!fullPage) {
-                    progress("taking screenshot of element...");
-                    const path = `./screenshots/${filename}.png`;
-                    await el.screenshot({ path });
-                    progress(`screenshot saved! ${path}`);
-                    return path;
-                };
+                if (!fullPage) target = el;
             } catch (e) {
                 progress("error waiting for element, taking full page screenshot instead", e);
             };
         };
         progress("taking screenshot...");
         const path = `./screenshots/${filename}.png`;
-        await page.screenshot({ path, fullPage });
-        progress(`screenshot saved! ${path}`);
-        return path;
-    } finally {
+        await target.screenshot({ path, fullPage });
+        progress(`screenshot saved to ${path}`);
         progress("closing browser...");
         await browser.close();
+        closed = true;
+        try {
+            const { stdout } = await execFileAsync("python", [scriptPath, resolve(path)], { cwd: moduleDir });
+            const watermarkedPath = stdout.trim();
+            progress(`watermarked screenshot saved to ${watermarkedPath}`);
+            return watermarkedPath;
+        } catch (e) {
+            progress("error watermarking screenshot", e);
+            return path;
+        };
+    } finally {
+        if (!closed) {
+            progress("closing browser...");
+            await browser.close();
+            closed = true;
+        };
     };
 };
 

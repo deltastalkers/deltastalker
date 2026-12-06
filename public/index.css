@@ -117,6 +117,10 @@ label {
     white-space: pre-wrap;
 }
 
+.warning {
+    color: var(--warning);
+}
+
 .error {
     color: var(--danger);
 }

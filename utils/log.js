@@ -10,15 +10,15 @@ export default class Logger {
         this.logs = [];
     };
 
-    log(data, { error, cat = 0 } = {}) {
+    log(data, { error, warning = false, cat = 0 } = {}) {
         const timestamp = new Date().toISOString();
         const category = this.categories[cat] || `${cat}`;
-        const logInfo = { timestamp, data, category, error };
+        const logInfo = { timestamp, data, category, error, warning };
         this.logs.push(logInfo);
         this.onUpdate(logInfo);
         if (this.logs.length > this.maxLogs) this.logs.shift();
 
-        const rawString = `[${category.toUpperCase()} @ ${timestamp}] ${data}${error ? ":" : ""}`;
+        const rawString = `[${category.toUpperCase()} @ ${timestamp}] ${warning ? "WARNING: " : ""}${data}${error ? ":" : ""}`;
         if (this.writeToConsole) error ? console.error(rawString, error) : console.log(rawString);
         if (this.logFile) {
             mkdirSync(dirname(this.logFile), { recursive: true });

@@ -50,7 +50,7 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") categoriesDiv.style.display = "none";
 });
 
-const addLog = ({ timestamp, data, category, error }) => {
+const addLog = ({ timestamp, data, category, error, warning }) => {
     if (!Object.keys(categories).includes(category)) {
         categories[category] = { count: 0, display: true };
 
@@ -95,7 +95,9 @@ const addLog = ({ timestamp, data, category, error }) => {
     logDetails.className = "logDetails";
 
     const dataEl = document.createElement("span");
-    dataEl.className = error ? "data error" : "data";
+    dataEl.className = "data";
+    if (warning) dataEl.classList.add("warning");
+    else if (error) dataEl.classList.add("error");
     dataEl.textContent = `${data}${error ? `: ${error.message}, ${error.stack || "no stack trace available"}` : ""}`;
 
     log.appendChild(logDetails);
