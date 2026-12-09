@@ -14,11 +14,12 @@ to run, use `npm start`
 ### `config.json`
 ```jsonc
 {
-  "roles": { // discord role ID, emoji for button, description for message
-    "newsletters": [ "Snowflake", "✉️", "string" ],
-    "pages": [ "Snowflake", "🌐", "string" ],
-    "twitter": [ "Snowflake", "🐦", "string" ],
-    "bluesky": [ "Snowflake", "🦋", "string" ],
+  "roles": { // discord role ID, emoji for button, description for message, a boolean for defining if the role is automatically given when a new member joins the server and an (optional) label
+    "newsletters": [ "Snowflake", "✉️", "string", true ],
+    "pages": [ "Snowflake", "🌐", "string", true ],
+    "twitter": [ "Snowflake", "🐦", "string", true ],
+    "bluesky": [ "Snowflake", "🦋", "string", true ],
+    "others": [ "Snowflake", "🚛", "string", false, "TRUCK FREAK" ],
     ...
   },
   "pages": [
@@ -29,6 +30,17 @@ to run, use `npm start`
     },
     ...
   ],
+  "bsky": { // bsky accounts
+    "did:plc:...": { // bsky DID
+      "name": "Display name",
+      "handle": "handle.bsky.social"
+    },
+    ...
+  },
+  "twitter": { // bsky accounts
+    "ID": "Display name"
+    ...
+  },
   "channels": { // discord channel IDs
     "newsletters": "Snowflake",
     "pages": "Snowflake",
@@ -43,7 +55,11 @@ to run, use `npm start`
   },
   "maxLogs": number, // OPTIONAL, max logs to keep in memory, defaults to 100
   "maxAge": number, // max post age in seconds
-  "interval": number // interval between checks in seconds
+  "defaultTimeouts": { // interval between checks in milliseconds
+    "newsletters": number,
+    "pages": number,
+    "twitter": number
+  } 
 }
 ```
 ---

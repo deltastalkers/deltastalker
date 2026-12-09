@@ -17,9 +17,14 @@ import axios from "axios";
 
 // constants
 const newslettersURL = "https://toby.fangamer.com";
-const twitterAccounts = { "39157744": "Toby Fox", "1148644417": "UNDERTALE/DELTARUNE" };
-const bskyAccounts = { "did:plc:vshnclkqqguyg6xcz6q7g65k": "Toby Fox", "did:plc:ac4wblywohiikyarecf3ddpc": "UNDERTALE/DELTARUNE" };
-const stateSchema = { newsletters: null, pages: {}, twitter: {}, bskyCursor: null, rolesMessage: null, queue: [], manualQueue: [] };
+const bskyCollections = {
+    "app.bsky.feed.like": { "create": "liked", "delete": "unliked" },
+    "app.bsky.feed.repost": { "create": "reposted", "delete": "unreposted" },
+    "app.bsky.graph.follow": { "create": "followed", "delete": "unfollowed" },
+    "app.bsky.graph.block": { "create": "blocked", "delete": "unblocked" },
+    "app.bsky.feed.post": { "delete": "deleted a post" }
+};
+const stateSchema = { newsletters: null, pages: {}, twitter: {}, bskyCursor: null, messages: {}, queue: [], manualQueue: [] };
 const app = express();
 const server = createServer(app);
 const io = new Server(server);
@@ -45,11 +50,11 @@ const sleep = (s) => new Promise(resolve => setTimeout(resolve, s * 1000));
 
 // discord
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers] });
-const channels = {};
+const channelCache = new Map();
 const getChannel = async (id) => {
-    if (channels[id]) return channels[id];
+    if (channelCache.has(id)) return channelCache.get(id);
     const channel = await client.channels.fetch(id);
-    channels[id] = channel;
+    channelCache.set(id, channel);
     return channel;
 };
 client.on(Events.ClientReady, async () => {
@@ -57,30 +62,51 @@ client.on(Events.ClientReady, async () => {
         logger.log(`Logged into Discord as ${client.user.tag}!`, { cat: 2 });
         client.user.setActivity('stalking Toby Fox 👀', { type: ActivityType.Watching });
         const channel = await getChannel(config.channels.info);
-        if (state.rolesMessage) {
+        const messageExists = async (id, label) => {
+            if (!id) return false;
             try {
-                const message = await channel.messages.fetch(state.rolesMessage);
-                if (message) return;
+                return Boolean(await channel.messages.fetch(id));
             } catch (error) {
-                logger.log("Roles message no longer exists, recreating", { error, cat: 2 });
+                logger.log(`${label || id} message no longer exists`, { error, cat: 2 });
                 session.errors.others++;
+                return false;
             };
         };
-        const roleList = [];
-        const row = new ActionRowBuilder();
-        for (const role in config.roles) {
-            const [id, emoji, description] = config.roles[role];
-            roleList.push(`**${emoji} <@&${id}>:** ${description}`);
-            const button = new ButtonBuilder()
-                .setCustomId(role)
-                .setLabel(role)
-                .setEmoji(emoji)
-                .setStyle(ButtonStyle.Success);
-            row.addComponents(button);
+        // pages message
+        const makePagesMessage = !(await messageExists(state.messages.pages, "Pages"));
+        if (makePagesMessage) {
+            const pageList = config.pages.map(page => `[${page.name}](<${page.url}>)`);
+            const message = await channel.send({ content: `# tracked pages:\n- ${pageList.join("\n- ")}` });
+            state.messages.pages = message.id;
+            logger.log(`Made pages message (ID: ${message.id})`, { cat: 2 });
         };
-        const message = await channel.send({ content: `# notifications:\n- ${roleList.join("\n- ")}\n-# upon joining, you automatically receive all notifications, feel free to change anything!`, components: [row] });
-        state.rolesMessage = message.id;
-        saveState();
+
+        // roles message
+        const makeRolesMessage = !(await messageExists(state.messages.role, "Roles"));
+        if (makeRolesMessage) {
+            const roleList = [];
+            const rows = [new ActionRowBuilder()];
+            let rowIndex = 0;
+            for (const role in config.roles) {
+                const [id, emoji, description, uponJoin, label] = config.roles[role];
+                roleList.push(`**${emoji} <@&${id}>:** ${description}`);
+                if (rows[rowIndex].components.length >= 5) {
+                    rows.push(new ActionRowBuilder());
+                    rowIndex++;
+                };
+                const button = new ButtonBuilder()
+                    .setCustomId(role)
+                    .setLabel(label)
+                    .setEmoji(emoji)
+                    .setStyle(uponJoin ? ButtonStyle.Success : ButtonStyle.Primary);
+                rows[rowIndex].addComponents(button);
+            };
+            const message = await channel.send({ content: `# notification roles:\n- ${roleList.join("\n- ")}\n-# upon joining the server, you automatically receive the roles in the green buttons, feel free to change anything!`, components: rows });
+            state.messages.role = message.id;
+            logger.log(`Made roles message (ID: ${message.id})`, { cat: 2 });
+        };
+
+        if (makePagesMessage || makeRolesMessage) saveState();
     } catch (error) {
         logger.log("Failed to start Discord bot", { error, cat: 2 });
         session.errors.others++;
@@ -93,7 +119,7 @@ client.on(Events.GuildMemberAdd, async member => {
             .setColor(0x40ff40)
             .setDescription(`<@${member.id}> (\`${member.id}\`) joined!`);
         await channel.send({ embeds: [embed] });
-        await member.roles.add(Object.values(config.roles).map(r => r[0]), "joined");
+        await member.roles.add(Object.values(config.roles).filter(r => r[3]).map(r => r[0]), "joined");
     } catch (error) {
         logger.log("Failed to log user joining", { error, cat: 2 });
         session.errors.others++;
@@ -293,7 +319,7 @@ const checkers = {
                             logger.log(`Body of ${name} didn't update. Please manually approve the post.`, { cat: 5 });
                             const postObj = { content: socials[0], media: socials[1], socials: ["twitter", "bsky"], name, url, diff: diffUuid, timestamp: Date.now() };
                             state.manualQueue.push(postObj);
-                            getChannel(config.channels.logs).then(channel => channel.send(posts.discordLog(`**Body of ${name} didn't update. Please manually approve the post.**\n[View changes (diff)](https://deltastalkers.fyi/diff/?id=${diffUuid})\n-# ||${config.developerPing}||`, postObj))).catch(() => { });
+                            getChannel(config.channels.others).then(channel => channel.send({ content: `**[${name}](<${url}>) updated, but HTML body is unchanged.**\n[View changes (diff)](https://deltastalkers.fyi/diff/?id=${diffUuid})\n-# ||<@&${config.roles.others[0]}>||` })).catch(() => { });
                         };
                         state.pages[url] = pageSha256;
                         saveState();
@@ -314,49 +340,8 @@ const checkers = {
         try {
             const cookies = [{ name: 'auth_token', value: process.env.TWITTER_AUTH, domain: '.x.com', path: '/', httpOnly: true, secure: true, sameSite: 'None' }, { name: "night_mode", value: "2", domain: ".x.com", path: "/" }];
             let ratelimited = false;
-            for (const account in twitterAccounts) {
+            for (const account in config.twitter) {
                 if (!state.twitter[account]) state.twitter[account] = { profile: null, tweets: null };
-                try {
-                    const profile = await twitter.users.get(account);
-                    const profileInfo = replaceUndefined((({ name, username, description, banner, url, location, birthdate, profile_picture }) => ({ name, username, description, banner, url, location, birthdate, profile_picture }))(profile));
-                    if (!profileInfo.banner) profileInfo.banner = null;
-                    else if (validateURL(profileInfo.banner)) {
-                        try {
-                            const cached = bannerCache.get(profileInfo.banner);
-                            const bannerSha256 = cached ?? await url256sum(profileInfo.banner);
-                            bannerCache.set(profileInfo.banner, bannerSha256);
-                            profileInfo.banner = bannerSha256;
-                        } catch (error) {
-                            logger.log(`Failed to fetch banner for ${twitterAccounts[account]}: ${profileInfo.banner}`, { error, cat: 6 });
-                            profileInfo.banner = state.twitter[account].profile?.banner || null;
-                        };
-                    };
-                    if (!profileInfo.username) throw new Error(`Invalid profile: ${JSON.stringify(profile)}`);
-                    const firstProfileCheck = state.twitter[account].profile == null;
-                    if (firstProfileCheck) state.twitter[account].profile = {};
-                    const changes = diff(state.twitter[account].profile, profileInfo);
-                    if (Object.keys(changes).length > 0) {
-                        logger.log(`${twitterAccounts[account]}'s Twitter profile ${firstProfileCheck ? "initial sync" : `updated! (${Object.keys(changes).join(", ")})`}\n${JSON.stringify(changes)}`, { cat: 6 });
-                        const url = `https://x.com/${profileInfo.username}`;
-                        const profileScreenshot = await screenshot(url, { progress: screenshotLog, element: 'div:has(> div > [data-testid="UserName"])', cookies });
-                        const { discord, socials } = posts.twitterProfile({ name: twitterAccounts[account], firstProfileCheck, url, image: profileScreenshot });
-                        const channel = await getChannel(config.channels.twitter);
-                        const message = await channel.send({ content: `-# ||<@&${config.roles.twitter[0]}>||`, ...discord });
-                        message.crosspost().catch(() => { });
-                        post(...socials);
-                        state.twitter[account].profile = profileInfo;
-                        saveState();
-                    };
-                } catch (error) {
-                    if (error.message.includes("HTTP 429")) {
-                        ratelimited = true;
-                        logger.log(`Ratelimited while checking Twitter profile for ${twitterAccounts[account]}!`, { warning: true, error, cat: 6 });
-                        break;
-                    } else {
-                        logger.log(`Error checking Twitter profile for ${twitterAccounts[account]}`, { error, cat: 6 });
-                        session.errors.twitter++;
-                    };
-                };
 
                 try {
                     const { tweets = [] } = (await twitter.users.replies(account)) || {};
@@ -374,16 +359,16 @@ const checkers = {
                         const tweet = tweets[i];
                         if (validateTweet(tweet) && !state.twitter[account].tweets.includes(tweet.id)) {
                             const url = `https://x.com/i/status/${tweet.id}`;
-                            logger.log(`New tweet by ${twitterAccounts[account]}! ${url}`, { cat: 6 });
+                            logger.log(`New tweet by ${config.twitter[account]}! ${url}`, { cat: 6 });
                             const tweetScreenshot = await screenshot(url, { progress: screenshotLog, element: 'article[data-testid="tweet"]', cookies });
-                            const { discord, socials } = posts.twitterPost({ firstTweetCheck, name: twitterAccounts[account], url, image: tweetScreenshot, text: tweet.text });
+                            const { discord, socials } = posts.twitterPost({ firstTweetCheck, name: config.twitter[account], url, image: tweetScreenshot, text: tweet.text });
                             const channel = await getChannel(config.channels.twitter);
                             const message = await channel.send({ content: `-# ||<@&${config.roles.twitter[0]}>||`, ...discord });
                             message.crosspost().catch(() => { });
                             post(...socials, ["bsky"]);
                             twitter.tweets.retweet(tweet.id).catch(error => {
                                 if (error.message.includes("You have already retweeted this Tweet.")) return;
-                                logger.log(`Error retweeting tweet ${tweet.id} by ${twitterAccounts[account]}`, { error, cat: 6 });
+                                logger.log(`Error retweeting tweet ${tweet.id} by ${config.twitter[account]}`, { error, cat: 6 });
                                 session.errors.twitter++;
                             });
                             state.twitter[account].tweets.push(tweet.id);
@@ -393,10 +378,50 @@ const checkers = {
                 } catch (error) {
                     if (error.message.includes("HTTP 429")) {
                         ratelimited = true;
-                        logger.log(`Ratelimited while checking ${twitterAccounts[account]}'s Tweets!`, { warning: true, error, cat: 6 });
                         break;
                     } else {
-                        logger.log(`Error checking ${twitterAccounts[account]}'s Tweets`, { error, cat: 6 });
+                        logger.log(`Error checking ${config.twitter[account]}'s Tweets`, { error, cat: 6 });
+                        session.errors.twitter++;
+                    };
+                };
+
+                try {
+                    const profile = await twitter.users.get(account);
+                    const profileInfo = replaceUndefined((({ name, username, description, banner, url, location, birthdate, profile_picture }) => ({ name, username, description, banner, url, location, birthdate, profile_picture }))(profile));
+                    if (!profileInfo.banner) profileInfo.banner = null;
+                    else if (validateURL(profileInfo.banner)) {
+                        try {
+                            const cached = bannerCache.get(profileInfo.banner);
+                            const bannerSha256 = cached ?? await url256sum(profileInfo.banner);
+                            bannerCache.set(profileInfo.banner, bannerSha256);
+                            profileInfo.banner = bannerSha256;
+                        } catch (error) {
+                            logger.log(`Failed to fetch banner for ${config.twitter[account]}: ${profileInfo.banner}`, { error, cat: 6 });
+                            profileInfo.banner = state.twitter[account].profile?.banner || null;
+                        };
+                    };
+                    if (!profileInfo.username) throw new Error(`Invalid profile: ${JSON.stringify(profile)}`);
+                    const firstProfileCheck = state.twitter[account].profile == null;
+                    if (firstProfileCheck) state.twitter[account].profile = {};
+                    const changes = diff(state.twitter[account].profile, profileInfo);
+                    if (Object.keys(changes).length > 0) {
+                        logger.log(`${config.twitter[account]}'s Twitter profile ${firstProfileCheck ? "initial sync" : `updated! (${Object.keys(changes).join(", ")})`}\n${JSON.stringify(changes)}`, { cat: 6 });
+                        const url = `https://x.com/${profileInfo.username}`;
+                        const profileScreenshot = await screenshot(url, { progress: screenshotLog, element: 'div:has(> div > [data-testid="UserName"])', cookies });
+                        const { discord, socials } = posts.twitterProfile({ name: config.twitter[account], firstProfileCheck, url, image: profileScreenshot });
+                        const channel = await getChannel(config.channels.twitter);
+                        const message = await channel.send({ content: `-# ||<@&${config.roles.twitter[0]}>||`, ...discord });
+                        message.crosspost().catch(() => { });
+                        post(...socials);
+                        state.twitter[account].profile = profileInfo;
+                        saveState();
+                    };
+                } catch (error) {
+                    if (error.message.includes("HTTP 429")) {
+                        ratelimited = true;
+                        break;
+                    } else {
+                        logger.log(`Error checking Twitter profile for ${config.twitter[account]}`, { error, cat: 6 });
                         session.errors.twitter++;
                     };
                 };
@@ -418,8 +443,11 @@ const liveTransport = websocketTransport({
     onDisconnect: () => logger.log("Disconnected from Bluesky Jetstream!", { warning: true, cat: 7 }),
     onReconnect: (error, { attempt }) => logger.log(`Reconnecting to Jetstream (attempt ${attempt + 1})...`, { warning: true, error, cat: 7 })
 });
+const handleCache = new Map();
 const getHandle = async (did) => {
+    if (handleCache.has(did)) return handleCache.get(did);
     const { data: { handle } } = await bsky.getProfile({ actor: did });
+    handleCache.set(did, handle);
     return handle;
 };
 const runBluesky = async () => {
@@ -433,7 +461,7 @@ const runBluesky = async () => {
             try {
                 const stream = jetstream.live({
                     kinds: ["commit"],
-                    dids: Object.keys(bskyAccounts),
+                    dids: Object.keys(config.bsky),
                     liveTransport,
                     cursor: { load: () => state.bskyCursor ?? undefined },
                     onInfo: (info) => logger.log(`Jetstream info (${info.name}): ${info.message || ""}`, { cat: 7 }),
@@ -444,27 +472,28 @@ const runBluesky = async () => {
                 });
                 try {
                     for await (const evt of stream) handleQueue = handleQueue.then(async () => {
+                        const account = config.bsky[evt.did];
                         try {
                             if ((evt.commit.collection === "app.bsky.actor.profile" && evt.commit.operation === "update") || evt.commit.collection === "app.bsky.actor.link") { // profile updates
-                                logger.log(`Bluesky profile for ${bskyAccounts[evt.did]} updated!`, { cat: 7 });
-                                const url = `https://bsky.app/profile/${config.bskyHandles[evt.did]}`;
+                                logger.log(`Bluesky profile for ${account.name} updated!`, { cat: 7 });
+                                const url = `https://bsky.app/profile/${account.handle}`;
                                 const profileScreenshot = await screenshot(url, { progress: screenshotLog, element: 'div:has(> div > [data-testid="userBannerImage"])', evalme });
-                                const { discord, socials } = posts.bskyProfile({ name: bskyAccounts[evt.did], url, image: profileScreenshot });
+                                const { discord, socials } = posts.bskyProfile({ name: account.name, url, image: profileScreenshot });
                                 const channel = await getChannel(config.channels.bluesky);
                                 const message = await channel.send({ content: `-# ||<@&${config.roles.bluesky[0]}>||`, ...discord });
                                 message.crosspost().catch(() => { });
                                 post(...socials);
                             } else if (evt.commit.collection === "app.bsky.feed.post" && evt.commit.operation === "create") { // new posts
-                                const url = `https://bsky.app/profile/${config.bskyHandles[evt.did]}/post/${evt.commit.rkey}`;
-                                logger.log(`New Bluesky post by ${bskyAccounts[evt.did]}! ${url}`, { cat: 7 });
-                                const postScreenshot = await screenshot(url, { progress: screenshotLog, element: `[data-testid="postThreadItem-by-${config.bskyHandles[evt.did]}"]`, evalme });
-                                const { discord, socials } = posts.bskyPost({ name: bskyAccounts[evt.did], url, image: postScreenshot, text: evt.commit.record?.text });
+                                const url = `https://bsky.app/profile/${account.handle}/post/${evt.commit.rkey}`;
+                                logger.log(`New Bluesky post by ${account.name}! ${url}`, { cat: 7 });
+                                const postScreenshot = await screenshot(url, { progress: screenshotLog, element: `[data-testid="postThreadItem-by-${account.handle}"]`, evalme });
+                                const { discord, socials } = posts.bskyPost({ name: account.name, url, image: postScreenshot, text: evt.commit.record?.text });
                                 const channel = await getChannel(config.channels.bluesky);
                                 const message = await channel.send({ content: `-# ||<@&${config.roles.bluesky[0]}>||`, ...discord });
                                 message.crosspost().catch(() => { });
                                 post(...socials, ["twitter"]);
                                 bsky.repost(`at://${evt.did}/${evt.commit.collection}/${evt.commit.rkey}`, evt.commit.cid).catch(error => {
-                                    logger.log(`Error reposting Bluesky post by ${bskyAccounts[evt.did]}`, { error, cat: 7 });
+                                    logger.log(`Error reposting Bluesky post by ${account.name}`, { error, cat: 7 });
                                     session.errors.bluesky++;
                                 });
                             } else {
@@ -493,13 +522,14 @@ const runBluesky = async () => {
                                         };
                                     };
                                 })();
-                                logger.log(`Uncaught Jetstream event for ${bskyAccounts[evt.did]}:\n${JSON.stringify(evt)}`, { cat: 7 });
-                                getChannel(config.channels.logs).then(channel => channel.send(posts.discordLog(`**Uncaught Jetstream event for ${bskyAccounts[evt.did]}:**${relatedSubject ? `\nRelated subject: ${relatedSubject}` : ""}\n-# ||${config.developerPing}||`, evt))).catch(() => { });
+                                const action = bskyCollections[evt.commit.collection]?.[evt.commit.operation];
+                                logger.log(`Uncaught Jetstream event for ${account.name}:\n${JSON.stringify(evt)}`, { cat: 7 });
+                                getChannel(config.channels.others).then(channel => channel.send(posts.discordLog(`**${account.name}** ${action ? action : "uncaught Jetstream event"}${relatedSubject ? `: ${relatedSubject}` : ""}\n-# ||<@&${config.roles.others[0]}>||`, evt))).catch(() => { });
                             };
                             state.bskyCursor = evt.seq;
                             saveState();
                         } catch (error) {
-                            logger.log(`Error handling Jetstream event for ${bskyAccounts[evt.did]}:\n${JSON.stringify(evt)}`, { error, cat: 7 });
+                            logger.log(`Error handling Jetstream event for ${account?.name}:\n${JSON.stringify(evt)}`, { error, cat: 7 });
                             session.errors.bluesky++;
                         };
                     });
