@@ -116,7 +116,7 @@ const addLog = ({ timestamp, data, category, error, warning }) => {
 };
 
 const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
-const formatRelativeTime = (isoString,) => {
+const formatRelativeTime = (isoString) => {
   const target = new Date(isoString).getTime();
   const diffSeconds = Math.round((target - Date.now()) / 1000);
   if (Math.abs(diffSeconds) < 60) return rtf.format(diffSeconds, "second");
