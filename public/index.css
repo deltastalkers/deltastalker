@@ -77,7 +77,6 @@ label {
     gap: 0.25em;
     max-height: 80vh;
     padding: 0.5em;
-    width: 100%;
 }
 
 .log {
@@ -191,6 +190,15 @@ button {
     box-shadow: 0 0 0.5em var(--success);
 }
 
+.gray {
+    color: color-mix(in oklch, var(--text) 40%, black 60%);
+    background-color: var(--text);
+}
+
+.gray:hover {
+    box-shadow: 0 0 0.5em var(--text);
+}
+
 .space {
     display: flex;
     justify-content: space-between;
@@ -299,6 +307,20 @@ input:checked+.slider:before {
     text-align: center;
 }
 
+#separator {
+    color: var(--secondary);
+    display: flex;
+    gap: 0.5em;
+}
+
+#separator::before,
+#separator::after {
+    content: "";
+    flex: 1;
+    border-bottom: 1px dashed currentColor;
+    margin: auto;
+}
+
 /* HLJS */
 
 pre code.hljs {
@@ -312,6 +334,7 @@ code.hljs {
 }
 
 .hljs {
+    border: 1px solid var(--border-muted);
     background: var(--bg-dark);
     color: var(--text);
 }

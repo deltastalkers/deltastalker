@@ -7,13 +7,13 @@ const configEl = $("#config");
 const displayCountEl = $("#display-count");
 const categoriesDiv = $(".categories");
 const categoriesList = $("#categories");
+const readBtn = $("#read");
 const filterBtn = $("#filter");
 const clearBtn = $("#clear");
 const bottomBtn = $("#bottom");
 const closeFilterBtn = $("#close-filter");
 
-let categories = {};
-
+const categories = {};
 const styleEl = document.createElement("style");
 document.head.appendChild(styleEl);
 
@@ -50,6 +50,8 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") categoriesDiv.style.display = "none";
 });
 
+let lastRead = 0;
+let separator;
 const addLog = ({ timestamp, data, category, error, warning }) => {
     if (!Object.keys(categories).includes(category)) {
         categories[category] = { count: 0, display: true };
@@ -83,7 +85,7 @@ const addLog = ({ timestamp, data, category, error, warning }) => {
         categoryDiv.appendChild(label);
         categoryDiv.appendChild(switchLabel);
         categoriesList.appendChild(categoryDiv);
-    }
+    };
     categories[category].count++;
 
     const log = document.createElement("div");
@@ -91,7 +93,7 @@ const addLog = ({ timestamp, data, category, error, warning }) => {
     log.setAttribute("category", category);
 
     const logDetails = document.createElement("span");
-    logDetails.innerHTML = `<span class="timestamp">${timestamp}</span><span class="category">${category}</span>`;
+    logDetails.innerHTML = `<time class="timestamp" datetime="${timestamp}">${timestamp}</time><span class="category">${category}</span>`;
     logDetails.className = "logDetails";
 
     const dataEl = document.createElement("span");
@@ -102,22 +104,56 @@ const addLog = ({ timestamp, data, category, error, warning }) => {
 
     log.appendChild(logDetails);
     log.appendChild(dataEl);
+    if (new Date(timestamp) > new Date(lastRead) && !separator) {
+        separator = document.createElement("div");
+        separator.id = "separator";
+        separator.textContent = "NEW LOGS";
+        logsDiv.appendChild(separator);
+    };
     logsDiv.appendChild(log);
 
     if (logsDiv.scrollHeight - logsDiv.scrollTop - logsDiv.clientHeight < 128) logsDiv.scrollTop = logsDiv.scrollHeight;
 };
 
-setInterval(() => now.textContent = `${new Date().toISOString()}`, 200);
+const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+const formatRelativeTime = (isoString,) => {
+  const target = new Date(isoString).getTime();
+  const diffSeconds = Math.round((target - Date.now()) / 1000);
+  if (Math.abs(diffSeconds) < 60) return rtf.format(diffSeconds, "second");
+  const diffMinutes = Math.round(diffSeconds / 60);
+  if (Math.abs(diffMinutes) < 60) return rtf.format(diffMinutes, "minute");
+  const diffHours = Math.round(diffMinutes / 60);
+  if (Math.abs(diffHours) < 24) return rtf.format(diffHours, "hour");
+  const diffDays = Math.round(diffHours / 24);
+  return rtf.format(diffDays, "day");
+};
+const refreshTimestamps = () => document.querySelectorAll("time[datetime]").forEach(el => el.setAttribute("title", formatRelativeTime(el.getAttribute("datetime"))));
+refreshTimestamps();
+setInterval(refreshTimestamps, 10000);
+setInterval(() => { 
+    const timestamp = new Date().toISOString();
+    now.textContent = timestamp;
+    now.setAttribute("datetime", timestamp);
+}, 200);
 bottomBtn.addEventListener("click", () => logsDiv.scrollTop = logsDiv.scrollHeight);
 
 const socket = io();
 socket.on("LOGS", logs => {
     console.log("LOGS", logs);
-    logsDiv.innerHTML = "";
-    for (const cat of Object.keys(categories)) categories[cat].count = 0;
-    for (const log of logs) addLog(log);
-    updateLogs();
-    logsDiv.scrollTop = logsDiv.scrollHeight;
+    lastRead = logs.lastRead;
+    const separatorNeeded = logs.logs.some(log => new Date(log.timestamp) > new Date(lastRead));
+    if (logs.refresh || (separatorNeeded && !separator)) {
+        logsDiv.innerHTML = "";
+        separator = null;
+        for (const cat of Object.keys(categories)) categories[cat].count = 0;
+        for (const log of logs.logs) addLog(log);
+        updateLogs();
+    };
+    if (!separatorNeeded && separator) {
+        separator.remove();
+        separator = null;
+    };
+    if (logs.refresh) logsDiv.scrollTop = logsDiv.scrollHeight;
 });
 socket.on("LOG", log => {
     console.log("LOG", log);
@@ -142,7 +178,8 @@ socket.on("CONFIG", config => {
     configEl.removeAttribute("data-highlighted");
     hljs.highlightElement(configEl);
 });
-clearBtn.addEventListener("click", async () => {
+clearBtn.addEventListener("click", () => {
     if (!confirm("clear last logs?")) return;
     socket.emit("CLEAR_LOGS");
 });
+readBtn.addEventListener("click", () => socket.emit("READ"));

@@ -15,25 +15,15 @@ import express from "express";
 import Emusks from "emusks";
 import axios from "axios";
 
-// constants
-const newslettersURL = "https://toby.fangamer.com";
-const bskyCollections = {
-    "app.bsky.feed.like": { "create": "liked", "delete": "unliked" },
-    "app.bsky.feed.repost": { "create": "reposted", "delete": "unreposted" },
-    "app.bsky.graph.follow": { "create": "followed", "delete": "unfollowed" },
-    "app.bsky.graph.block": { "create": "blocked", "delete": "unblocked" },
-    "app.bsky.feed.post": { "delete": "deleted a post" }
-};
-const stateSchema = { newsletters: null, pages: {}, twitter: {}, bskyCursor: null, messages: {}, queue: [], manualQueue: [] };
+// essentials
+const readJson = path => existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+const { version } = readJson("package.json");
+const config = readJson("config.json");
+const state = { newsletters: null, pages: {}, twitter: {}, bskyCursor: null, messages: {}, queue: [], manualQueue: [], ...readJson("state.json") };
+const session = { start: new Date().toISOString(), lastCheck: null, checks: { newsletters: 0, pages: 0, twitter: 0 }, errors: { newsletters: 0, pages: 0, twitter: 0, bluesky: 0, others: 0 }, timeouts: { newsletters: config.defaultTimeouts?.newsletters ?? 30000, pages: config.defaultTimeouts?.pages ?? 30000, twitter: config.defaultTimeouts?.twitter ?? 60000 }, version };
 const app = express();
 const server = createServer(app);
 const io = new Server(server);
-
-// essentials
-const { version } = JSON.parse(readFileSync("package.json", "utf8"));
-const config = JSON.parse(readFileSync("config.json", "utf8"));
-const session = { start: new Date().toISOString(), lastCheck: null, checks: { newsletters: 0, pages: 0, twitter: 0 }, errors: { newsletters: 0, pages: 0, twitter: 0, bluesky: 0, others: 0 }, timeouts: { newsletters: config.defaultTimeouts?.newsletters ?? 30000, pages: config.defaultTimeouts?.pages ?? 30000, twitter: config.defaultTimeouts?.twitter ?? 60000 }, version };
-const state = existsSync("state.json") ? { ...stateSchema, ...JSON.parse(readFileSync("state.json", "utf8")) } : stateSchema;
 const saveState = () => {
     io.emit("STATE", state);
     writeFileSync("state.json", JSON.stringify(state, null, 2));
@@ -238,6 +228,7 @@ const replaceUndefined = (obj) => {
 const checkers = {
     newsletters: async () => {
         try {
+            const newslettersURL = "https://toby.fangamer.com";
             const newslettersPage = await axios.get(`${newslettersURL}/newsletters`);
             const $ = cheerio.load(newslettersPage.data);
             const articles = $("#articles").children().get().reverse();
@@ -435,6 +426,7 @@ const checkers = {
         };
     }
 };
+
 // bluesky
 const jetstream = new Jetstream('https://jetstream.us-east.bsky.network');
 const liveTransport = websocketTransport({
@@ -449,6 +441,13 @@ const getHandle = async (did) => {
     const { data: { handle } } = await bsky.getProfile({ actor: did });
     handleCache.set(did, handle);
     return handle;
+};
+const bskyCollections = {
+    "app.bsky.feed.like": { "create": "liked", "delete": "unliked" },
+    "app.bsky.feed.repost": { "create": "reposted", "delete": "unreposted" },
+    "app.bsky.graph.follow": { "create": "followed", "delete": "unfollowed" },
+    "app.bsky.graph.block": { "create": "blocked", "delete": "unblocked" },
+    "app.bsky.feed.post": { "delete": "deleted a post" }
 };
 const runBluesky = async () => {
     try {
@@ -578,7 +577,7 @@ for (const path of ["screenshots", "logs"]) {
     app.get(`/${path}`, (_, res) => res.json(existsSync(`./${path}`) ? readdirSync(`./${path}`) : []));
 };
 
-const requestSafeLogs = () => logger.logs.map(log => ({ ...log, error: parseError(log.error) }));
+const requestSafeLogs = (refresh = true) => ({ lastRead: logger.lastRead, logs: logger.logs.map(log => ({ ...log, error: parseError(log.error) })), refresh });
 app.get("/static", (_, res) => res.json({ config, state, session, logs: requestSafeLogs() }));
 io.on("connection", sock => {
     sock.emit("LOGS", requestSafeLogs());
@@ -588,6 +587,10 @@ io.on("connection", sock => {
     sock.on("CLEAR_LOGS", () => {
         logger.logs.length = 0;
         io.emit("LOGS", requestSafeLogs());
+    });
+    sock.on("READ", () => {
+        logger.read();
+        io.emit("LOGS", requestSafeLogs(false));
     });
 });
 

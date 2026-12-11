@@ -8,6 +8,7 @@ export default class Logger {
         this.onUpdate = onUpdate;
         this.writeToConsole = writeToConsole;
         this.logs = [];
+        this.lastRead = null;
     };
 
     log(data, { error, warning = false, cat = 0 } = {}) {
@@ -24,5 +25,9 @@ export default class Logger {
             mkdirSync(dirname(this.logFile), { recursive: true });
             appendFileSync(this.logFile, `${rawString}${error ? ` ${error.message}, ${error.stack || 'no stack trace available'}` : ""}\n`);
         };
+    };
+
+    read() {
+        this.lastRead = new Date().toISOString();
     };
 };
