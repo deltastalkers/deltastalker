@@ -537,7 +537,12 @@ const runBluesky = async () => {
                 };
                 logger.log("Jetstream ended unexpectedly, restarting...", { cat: 7 });
             } catch (error) {
-                logger.log("Fatal error in Jetstream loop, restarting in 10s", { error, cat: 7 });
+                const likelyOldCursor = error?.status === 400 && state.bskyCursor != null;
+                if (likelyOldCursor) {
+                    state.bskyCursor = null;
+                    saveState();
+                };
+                logger.log(`Fatal error in Jetstream loop${likelyOldCursor ? " (likely old cursor)" : ""}, restarting in 10s`, { error, cat: 7 });
                 session.errors.bluesky++;
             };
             await sleep(10);
