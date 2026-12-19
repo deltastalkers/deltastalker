@@ -9,19 +9,21 @@ import { mkdirSync } from "node:fs";
 puppeteer.use(StealthPlugin());
 
 const execFileAsync = promisify(execFile);
+const sleep = timeout => new Promise(resolve => setTimeout(resolve, timeout));
 const moduleDir = dirname(fileURLToPath(import.meta.url));
 const scriptPath = resolve(moduleDir, "watermarker.py");
+const dogcheck = resolve(moduleDir, "dogcheck.png");
 let queue = Promise.resolve();
 async function takeScreenshot(url, { filename = `${randomUUID()}`, width = 1920, height = 1080, fullPage = false, timeout, element, cookies, evalme, progress = (data, error) => { } }) {
     mkdirSync("./screenshots/", { recursive: true });
     progress("launching...");
-    const browser = await puppeteer.launch({ headless: 'shell', args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled'] });
+    const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled'] });
     let closed = false;
-    if (cookies) {
-        progress("setting cookies...");
-        await browser.setCookie(...cookies);
-    };
     try {
+        if (cookies) {
+            progress("setting cookies...");
+            await browser.setCookie(...cookies);
+        };
         progress("opening page...");
         const page = await browser.newPage();
         await page.setUserAgent({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36' });
@@ -35,7 +37,7 @@ async function takeScreenshot(url, { filename = `${randomUUID()}`, width = 1920,
         await page.goto(url, { waitUntil: 'domcontentloaded' });
         if (timeout) {
             progress(`waiting for ${timeout / 1000}s...`);
-            await new Promise(resolve => setTimeout(resolve, timeout));
+            await sleep(timeout);
         };
         let target = page;
         if (element) {
@@ -66,14 +68,35 @@ async function takeScreenshot(url, { filename = `${randomUUID()}`, width = 1920,
     } finally {
         if (!closed) {
             progress("closing browser...");
-            await browser.close();
+            try {
+                await browser.close();
+            } catch {
+                browser.process()?.kill("SIGKILL");
+            };
             closed = true;
         };
     };
 };
 
 export default function screenshot(url, options = {}) {
-    const task = queue.then(() => takeScreenshot(url, options));
+    const onerror = options.progress ?? (() => { });
+    const task = queue.then(async () => {
+        let attempt = 0;
+        while (true) {
+            try {
+                return await takeScreenshot(url, options);
+            } catch (e) {
+                if (attempt < 3) {
+                    attempt++;
+                    onerror(`error taking screenshot, retrying (attempt ${attempt})...`, e);
+                    await sleep(1000);
+                } else {
+                    onerror(`couldn't take screenshot after ${attempt} attempts, returning placeholder image`, e);
+                    return dogcheck;
+                };
+            };
+        };
+    });
     queue = task.catch(() => { });
     return task;
 };
