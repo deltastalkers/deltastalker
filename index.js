@@ -19,8 +19,8 @@ import axios from "axios";
 const readJson = path => existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
 const { version } = readJson("package.json");
 const config = readJson("config.json");
-const state = { newsletters: null, pages: {}, twitter: {}, bskyCursor: null, messages: {}, queue: [], manualQueue: [], ...readJson("state.json") };
-const session = { start: new Date().toISOString(), lastCheck: null, checks: { newsletters: 0, pages: 0, twitter: 0 }, errors: { newsletters: 0, pages: 0, twitter: 0, bluesky: 0, others: 0 }, timeouts: { newsletters: config.defaultTimeouts?.newsletters ?? 30000, pages: config.defaultTimeouts?.pages ?? 30000, twitter: config.defaultTimeouts?.twitter ?? 60000 }, version };
+const state = { toby: {}, pages: {}, twitter: {}, bskyCursor: null, messages: {}, queue: [], manualQueue: [], lastActivity: { toby: {}, twitter: {}, pages: {}, bluesky: {} }, ...readJson("state.json") };
+const session = { start: new Date().toISOString(), lastCheck: null, checks: { toby: 0, pages: 0, twitter: 0 }, errors: { toby: 0, pages: 0, twitter: 0, bluesky: 0, others: 0 }, timeouts: { toby: config.defaultTimeouts?.toby ?? 30000, pages: config.defaultTimeouts?.pages ?? 30000, twitter: config.defaultTimeouts?.twitter ?? 60000 }, version };
 const app = express();
 const server = createServer(app);
 const io = new Server(server);
@@ -32,7 +32,7 @@ const parseError = error => error ? (({ message, stack }) => ({ message, stack }
 const logger = new Logger({
     maxLogs: config.maxLogs || 100,
     logFile: `./logs/${session.start.replace(/[:.]/g, "_")}.log`,
-    categories: ["OTHERS", "SCREENSHOT", "DISCORD", "POSTS", "NEWSLETTERS", "PAGES", "TWITTER", "BSKY"],
+    categories: ["OTHERS", "SCREENSHOT", "DISCORD", "POSTS", "TOBY", "PAGES", "TWITTER", "BSKY"],
     onUpdate: (log) => io.emit("LOG", { ...log, error: parseError(log.error) })
 });
 const screenshotLog = (data, error) => logger.log(data, { error, cat: 1 });
@@ -226,38 +226,140 @@ const replaceUndefined = (obj) => {
     return obj;
 };
 const checkers = {
-    newsletters: async () => {
+    toby: async () => {
         try {
-            const newslettersURL = "https://toby.fangamer.com";
-            const newslettersPage = await axios.get(`${newslettersURL}/newsletters`);
-            const $ = cheerio.load(newslettersPage.data);
-            const articles = $("#articles").children().get().reverse();
-            const firstCheck = state.newsletters == null;
-            if (firstCheck) {
-                state.newsletters = [];
-                for (let i = 0; i < articles.length - 1; i++) state.newsletters.push(articles[i].attribs['href']);
-                saveState();
-            };
-            for (const article of articles) {
-                const href = article.attribs['href'];
-                if (!state.newsletters.includes(href)) {
-                    const url = `${newslettersURL}${href}`;
-                    const [title, description] = $(article).text().split('\n').map(s => s.trim()).filter(Boolean);
-                    logger.log(`New newsletter! ${url}\n    ${title}\n    ${description}`, { cat: 4 });
-                    const newsletterScreenshot = await screenshot(url, { filename: href.split("/").filter(Boolean).at(-1), width: 720, height: 720, progress: screenshotLog });
-                    const { discord, socials } = posts.newsletter({ firstCheck, url, title, description, image: newsletterScreenshot });
-                    const channel = await getChannel(config.channels.newsletters);
-                    const msg = await channel.send({ content: `-# ||<@&${config.roles.newsletters[0]}>||`, ...discord });
-                    msg.crosspost().catch(() => { });
-                    post(...socials);
-                    state.newsletters.push(href);
-                    saveState();
+            const tobyURL = "https://toby.fangamer.com";
+            const filename = url => new URL(url).pathname.split("/").filter(Boolean).join("-");
+            const checks = {
+                newsletters: async () => {
+                    const page = await axios.get(`${tobyURL}/newsletters/`);
+                    const $ = cheerio.load(page.data);
+                    const newsletters = $("#articles").children().get().reverse();
+                    const firstCheck = state.toby.newsletters == null;
+                    if (firstCheck) {
+                        state.toby.newsletters = [];
+                        for (let i = 0; i < newsletters.length - 1; i++) state.toby.newsletters.push(newsletters[i].attribs['href']);
+                        saveState();
+                    };
+                    for (const newsletter of newsletters) {
+                        const a = $(newsletter);
+                        const href = a.attr('href');
+                        if (!state.toby.newsletters.includes(href)) {
+                            const url = `${tobyURL}${href}`;
+                            const [title, description] = a.text().split('\n').map(s => s.trim()).filter(Boolean);
+                            logger.log(`New newsletter! (${url})\n    ${title}\n    ${description}`, { cat: 4 });
+                            state.lastActivity.toby.newsletters = new Date().toISOString();
+                            const newsletterScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
+                            const { discord, socials } = posts.newsletter({ firstCheck, url, title, description, image: newsletterScreenshot });
+                            const channel = await getChannel(config.channels.toby);
+                            const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
+                            msg.crosspost().catch(() => { });
+                            post(...socials);
+                            state.toby.newsletters.push(href);
+                            saveState();
+                        };
+                    };
+                },
+                comics: async () => {
+                    const page = await axios.get(`${tobyURL}/comics/`);
+                    const $ = cheerio.load(page.data);
+                    const comics = $("#center > ul").children().get().reverse();
+                    const firstCheck = state.toby.comics == null;
+                    if (firstCheck) {
+                        state.toby.comics = [];
+                        for (let i = 0; i < comics.length - 1; i++) state.toby.comics.push($(comics[i]).children("a").attr('href'));
+                        saveState();
+                    };
+                    for (const li of comics) {
+                        const a = $(li).children("a");
+                        const href = a.attr("href");
+                        if (!state.toby.comics.includes(href)) {
+                            const url = `${tobyURL}${href}`;
+                            const name = a.contents().filter((_, node) => node.type === "text").text().trim();
+                            logger.log(`New comic! "${name}" (${url})`, { cat: 4 });
+                            state.lastActivity.toby.comics = new Date().toISOString();
+                            const comicScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
+                            const { discord, socials } = posts.comic({ firstCheck, url, name, image: comicScreenshot });
+                            const channel = await getChannel(config.channels.toby);
+                            const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
+                            msg.crosspost().catch(() => { });
+                            post(...socials);
+                            state.toby.comics.push(href);
+                            saveState();
+                        };
+                    };
+                },
+                interviews: async () => {
+                    const page = await axios.get(`${tobyURL}/interviews/`);
+                    const $ = cheerio.load(page.data);
+                    const interviews = $("#center > ul").children().get().reverse();
+                    const firstCheck = state.toby.interviews == null;
+                    if (firstCheck) {
+                        state.toby.interviews = [];
+                        for (let i = 0; i < interviews.length - 1; i++) state.toby.interviews.push($(interviews[i]).children("a").attr('href'));
+                        saveState();
+                    };
+                    for (const li of interviews) {
+                        const a = $(li).children("a");
+                        const href = a.attr("href");
+                        if (!state.toby.interviews.includes(href)) {
+                            const url = `${tobyURL}${href}`;
+                            const name = a.contents().filter((_, node) => node.type === "text").text().trim();
+                            logger.log(`New interview! "${name}" (${url})`, { cat: 4 });
+                            state.lastActivity.toby.interviews = new Date().toISOString();
+                            const interviewScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
+                            const { discord, socials } = posts.interview({ firstCheck, url, name, image: interviewScreenshot });
+                            const channel = await getChannel(config.channels.toby);
+                            const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
+                            msg.crosspost().catch(() => { });
+                            post(...socials);
+                            state.toby.interviews.push(href);
+                            saveState();
+                        };
+                    };
+                },
+                updates: async () => {
+                    const page = await axios.get(`${tobyURL}/updates/`);
+                    const $ = cheerio.load(page.data);
+                    const updates = $("#articles").children().get().reverse();
+                    const firstCheck = state.toby.updates == null;
+                    if (firstCheck) {
+                        state.toby.updates = [];
+                        for (let i = 0; i < updates.length - 1; i++) state.toby.updates.push(updates[i].attribs['href']);
+                        saveState();
+                    };
+                    for (const update of updates) {
+                        const a = $(update);
+                        const href = a.attr('href');
+                        if (!state.toby.updates.includes(href)) {
+                            const url = `${tobyURL}${href}`;
+                            const [title, description] = a.text().split('\n').map(s => s.trim()).filter(Boolean);
+                            logger.log(`New update! (${url})\n    ${title}\n    ${description}`, { cat: 4 });
+                            state.lastActivity.toby.updates = new Date().toISOString();
+                            const updateScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
+                            const { discord, socials } = posts.update({ firstCheck, url, title, description, image: updateScreenshot });
+                            const channel = await getChannel(config.channels.toby);
+                            const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
+                            msg.crosspost().catch(() => { });
+                            post(...socials);
+                            state.toby.updates.push(href);
+                            saveState();
+                        };
+                    };
+                },
+            }; // this can 100% be optimized into one function, but leaving it for next time i change something (or feel like it)
+            await Promise.allSettled(Object.entries(checks).map(([c, f]) => (async () => {
+                try {
+                    await f();
+                } catch (error) {
+                    logger.log(`Error checking ${c} in Toby's website`, { error, cat: 4 });
+                    session.errors.toby++;
                 };
-            };
-            session.checks.newsletters++;
+            })()));
+            session.checks.toby++;
         } catch (error) {
-            logger.log("Error checking newsletters", { error, cat: 4 });
-            session.errors.newsletters++;
+            logger.log("Error checking Toby's website", { error, cat: 4 });
+            session.errors.toby++;
         };
     },
 
@@ -283,6 +385,7 @@ const checkers = {
                     const firstCheck = state.pages[url] == null;
                     if (pageSha256 !== state.pages[url]) {
                         logger.log(`Page ${name} updated! (${state.pages[url]} > ${pageSha256})`, { cat: 5 });
+                        state.lastActivity.pages[name] = new Date().toISOString();
                         const oldPath = `./pages/${state.pages[url]}`;
                         const oldPage = (!firstCheck && existsSync(oldPath)) ? readFileSync(oldPath, "utf8") : null;
                         let diffUuid = null;
@@ -300,10 +403,10 @@ const checkers = {
                         const bodyChanged = (!oldBody || !newBody) ? true : (oldBody !== newBody);
                         const screenshotPath = await screenshot(url, { progress: screenshotLog, ...settings });
                         const { discord, socials } = posts.page({ firstCheck, url, name, diffUuid, image: screenshotPath });
-                        const channel = await getChannel(config.channels.pages);
-                        const message = await channel.send({ content: `-# ||<@&${config.roles.pages[0]}>||`, ...discord });
                         if (firstCheck || bodyChanged) {
                             if (!firstCheck) logger.log(`Body of ${name} updated!`, { cat: 5 });
+                            const channel = await getChannel(config.channels.pages);
+                            const message = await channel.send({ content: `-# ||<@&${config.roles.pages[0]}>||`, ...discord });
                             message.crosspost().catch(() => { });
                             post(...socials);
                         } else {
@@ -336,7 +439,7 @@ const checkers = {
 
                 try {
                     const { tweets = [] } = (await twitter.users.replies(account)) || {};
-                    const validateTweet = tweet => tweet.retweeting == null && String(tweet.user?.id) === account && Date.now() - new Date(tweet.created_at).getTime() < config.maxAge * 1000;
+                    const validateTweet = tweet => String(tweet.user?.id) === account && Date.now() - new Date(tweet.created_at).getTime() < config.maxAge * 1000;
                     const firstTweetCheck = state.twitter[account].tweets == null;
                     if (firstTweetCheck) {
                         state.twitter[account].tweets = [];
@@ -349,19 +452,18 @@ const checkers = {
                     for (let i = tweets.length - 1; i >= 0; i--) {
                         const tweet = tweets[i];
                         if (validateTweet(tweet) && !state.twitter[account].tweets.includes(tweet.id)) {
-                            const url = `https://x.com/i/status/${tweet.id}`;
-                            logger.log(`New tweet by ${config.twitter[account]}! ${url}`, { cat: 6 });
-                            const tweetScreenshot = await screenshot(url, { progress: screenshotLog, element: 'article[data-testid="tweet"]', cookies });
-                            const { discord, socials } = posts.twitterPost({ firstTweetCheck, name: config.twitter[account], url, image: tweetScreenshot, text: tweet.text });
+                            const isRetweet = tweet.retweeting != null;
+                            const canonTweet = isRetweet ? tweet.retweeting : tweet;
+                            const canonUrl = `https://x.com/${tweet.user.username}/status/${tweet.id}`;
+                            const url = `https://x.com/${canonTweet.user.username}/status/${canonTweet.id}`;
+                            logger.log(`New ${isRetweet ? "re" : ""}tweet by ${config.twitter[account]}! ${canonUrl}`, { cat: 6 });
+                            state.lastActivity.twitter[config.twitter[account]] = new Date().toISOString();
+                            const tweetScreenshot = await screenshot(canonUrl, { progress: screenshotLog, element: "div.contents > :nth-child(1)", cookies });
+                            const { discord, socials } = posts.twitterPost({ firstTweetCheck, name: config.twitter[account], url, image: tweetScreenshot, text: canonTweet.text, isRetweet });
                             const channel = await getChannel(config.channels.twitter);
                             const message = await channel.send({ content: `-# ||<@&${config.roles.twitter[0]}>||`, ...discord });
                             message.crosspost().catch(() => { });
-                            post(...socials, ["bsky"]);
-                            twitter.tweets.retweet(tweet.id).catch(error => {
-                                if (error.message.includes("You have already retweeted this Tweet.")) return;
-                                logger.log(`Error retweeting tweet ${tweet.id} by ${config.twitter[account]}`, { error, cat: 6 });
-                                session.errors.twitter++;
-                            });
+                            post(...socials);
                             state.twitter[account].tweets.push(tweet.id);
                             saveState();
                         };
@@ -397,6 +499,7 @@ const checkers = {
                     const changes = diff(state.twitter[account].profile, profileInfo);
                     if (Object.keys(changes).length > 0) {
                         logger.log(`${config.twitter[account]}'s Twitter profile ${firstProfileCheck ? "initial sync" : `updated! (${Object.keys(changes).join(", ")})`}\n${JSON.stringify(changes)}`, { cat: 6 });
+                        state.lastActivity.twitter[config.twitter[account]] = new Date().toISOString();
                         const url = `https://x.com/${profileInfo.username}`;
                         const profileScreenshot = await screenshot(url, { progress: screenshotLog, element: 'div:has(> div > [data-testid="UserName"])', cookies });
                         const { discord, socials } = posts.twitterProfile({ name: config.twitter[account], firstProfileCheck, url, image: profileScreenshot });
@@ -444,10 +547,35 @@ const getHandle = async (did) => {
 };
 const bskyCollections = {
     "app.bsky.feed.like": { "create": "liked", "delete": "unliked" },
-    "app.bsky.feed.repost": { "create": "reposted", "delete": "unreposted" },
+    "app.bsky.feed.repost": { "delete": "unreposted" },
     "app.bsky.graph.follow": { "create": "followed", "delete": "unfollowed" },
     "app.bsky.graph.block": { "create": "blocked", "delete": "unblocked" },
     "app.bsky.feed.post": { "delete": "deleted a post" }
+};
+const getRelatedSubject = async evt => {
+    const subject = evt.commit.record?.subject;
+    if (!subject) return null;
+    if (typeof subject === "string") { // profile
+        try {
+            const handle = await getHandle(subject);
+            return `https://bsky.app/profile/${handle}`;
+        } catch (error) {
+            logger.log(`Couldn't get subject's handle`, { error, cat: 7 });
+            return null;
+        };
+    } else { // post
+        const uri = subject.uri;
+        if (!uri) return null;
+        const [_, did, type, rkey] = uri.split("/").filter(Boolean);
+        if (type !== "app.bsky.feed.post") return null;
+        try {
+            const handle = await getHandle(did);
+            return `https://bsky.app/profile/${handle}/post/${rkey}`;
+        } catch (error) {
+            logger.log(`Couldn't get post's handle`, { error, cat: 7 });
+            return null;
+        };
+    };
 };
 const runBluesky = async () => {
     try {
@@ -475,6 +603,7 @@ const runBluesky = async () => {
                         try {
                             if ((evt.commit.collection === "app.bsky.actor.profile" && evt.commit.operation === "update") || evt.commit.collection === "app.bsky.actor.link") { // profile updates
                                 logger.log(`Bluesky profile for ${account.name} updated!`, { cat: 7 });
+                                state.lastActivity.bluesky[account.name] = new Date().toISOString();
                                 const url = `https://bsky.app/profile/${account.handle}`;
                                 const profileScreenshot = await screenshot(url, { progress: screenshotLog, element: 'div:has(> div > [data-testid="userBannerImage"])', evalme });
                                 const { discord, socials } = posts.bskyProfile({ name: account.name, url, image: profileScreenshot });
@@ -482,45 +611,19 @@ const runBluesky = async () => {
                                 const message = await channel.send({ content: `-# ||<@&${config.roles.bluesky[0]}>||`, ...discord });
                                 message.crosspost().catch(() => { });
                                 post(...socials);
-                            } else if (evt.commit.collection === "app.bsky.feed.post" && evt.commit.operation === "create") { // new posts
-                                const url = `https://bsky.app/profile/${account.handle}/post/${evt.commit.rkey}`;
-                                logger.log(`New Bluesky post by ${account.name}! ${url}`, { cat: 7 });
-                                const postScreenshot = await screenshot(url, { progress: screenshotLog, element: `[data-testid="postThreadItem-by-${account.handle}"]`, evalme });
-                                const { discord, socials } = posts.bskyPost({ name: account.name, url, image: postScreenshot, text: evt.commit.record?.text });
+                            } else if ((evt.commit.collection === "app.bsky.feed.post" || evt.commit.collection === "app.bsky.feed.repost") && evt.commit.operation === "create") { // new posts
+                                const isRepost = evt.commit.collection === "app.bsky.feed.repost";
+                                const url = isRepost ? await getRelatedSubject(evt) : `https://bsky.app/profile/${account.handle}/post/${evt.commit.rkey}`;
+                                logger.log(`New Bluesky ${isRepost ? "re" : ""}post by ${account.name}! ${url}`, { cat: 7 });
+                                state.lastActivity.bluesky[account.name] = new Date().toISOString();
+                                const postScreenshot = await screenshot(url, { progress: screenshotLog, element: `[data-testid^="postThreadItem-by-"]`, evalme });
+                                const { discord, socials } = posts.bskyPost({ name: account.name, url, image: postScreenshot, text: evt.commit.record?.text, isRepost });
                                 const channel = await getChannel(config.channels.bluesky);
                                 const message = await channel.send({ content: `-# ||<@&${config.roles.bluesky[0]}>||`, ...discord });
                                 message.crosspost().catch(() => { });
-                                post(...socials, ["twitter"]);
-                                bsky.repost(`at://${evt.did}/${evt.commit.collection}/${evt.commit.rkey}`, evt.commit.cid).catch(error => {
-                                    logger.log(`Error reposting Bluesky post by ${account.name}`, { error, cat: 7 });
-                                    session.errors.bluesky++;
-                                });
+                                post(...socials);
                             } else {
-                                const relatedSubject = await (async () => {
-                                    const subject = evt.commit.record?.subject;
-                                    if (!subject) return null;
-                                    if (typeof subject === "string") { // profile
-                                        try {
-                                            const handle = await getHandle(subject);
-                                            return `https://bsky.app/profile/${handle}`;
-                                        } catch (error) {
-                                            logger.log(`Couldn't get subject's handle`, { error, cat: 7 });
-                                            return null;
-                                        };
-                                    } else { // post
-                                        const uri = subject.uri;
-                                        if (!uri) return null;
-                                        const [_, did, type, record] = uri.split("/").filter(Boolean);
-                                        if (type !== "app.bsky.feed.post") return null;
-                                        try {
-                                            const handle = await getHandle(did);
-                                            return `https://bsky.app/profile/${handle}/post/${record}`;
-                                        } catch (error) {
-                                            logger.log(`Couldn't get post's handle`, { error, cat: 7 });
-                                            return null;
-                                        };
-                                    };
-                                })();
+                                const relatedSubject = await getRelatedSubject(evt);
                                 const action = bskyCollections[evt.commit.collection]?.[evt.commit.operation];
                                 logger.log(`Uncaught Jetstream event for ${account.name}:\n${JSON.stringify(evt)}`, { cat: 7 });
                                 getChannel(config.channels.others).then(channel => channel.send(posts.discordLog(`**${account.name}** ${action ? action : "uncaught Jetstream event"}${relatedSubject ? `: ${relatedSubject}` : ""}\n-# ||<@&${config.roles.others[0]}>||`, evt))).catch(() => { });
@@ -563,6 +666,7 @@ const authenticate = (authHeader) => {
 };
 
 app.get("/health", (_, res) => res.sendStatus(200));
+app.get("/lastActivity", (_, res) => res.json(state.lastActivity));
 app.use((req, res, next) => {
     if (authenticate(req.headers.authorization)) return next();
     res.setHeader('WWW-Authenticate', 'Basic realm="Secure Area"');
@@ -629,6 +733,6 @@ const check = async (key) => {
     await twitter.login(process.env.TWITTER_AUTH);
     await bsky.login({ identifier: process.env.BSKY_HANDLE, password: process.env.BSKY_PASSWORD });
     if (state.queue.length > 0 && !runningHandler) runningHandler = postHandler();
-    for (const key of ["newsletters", "pages", "twitter"]) check(key);
+    for (const key of Object.keys(checkers)) check(key);
     runBluesky();
 })();
