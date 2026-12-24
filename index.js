@@ -249,7 +249,7 @@ const checkers = {
                             const [title, description] = a.text().split('\n').map(s => s.trim()).filter(Boolean);
                             logger.log(`New newsletter! (${url})\n    ${title}\n    ${description}`, { cat: 4 });
                             state.lastActivity.toby.newsletters = new Date().toISOString();
-                            const newsletterScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
+                            const newsletterScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, timeout: 1000, progress: screenshotLog });
                             const { discord, socials } = posts.newsletter({ firstCheck, url, title, description, image: newsletterScreenshot });
                             const channel = await getChannel(config.channels.toby);
                             const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
@@ -278,7 +278,7 @@ const checkers = {
                             const name = a.contents().filter((_, node) => node.type === "text").text().trim();
                             logger.log(`New comic! "${name}" (${url})`, { cat: 4 });
                             state.lastActivity.toby.comics = new Date().toISOString();
-                            const comicScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
+                            const comicScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, timeout: 1000, progress: screenshotLog });
                             const { discord, socials } = posts.comic({ firstCheck, url, name, image: comicScreenshot });
                             const channel = await getChannel(config.channels.toby);
                             const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
@@ -307,7 +307,7 @@ const checkers = {
                             const name = a.contents().filter((_, node) => node.type === "text").text().trim();
                             logger.log(`New interview! "${name}" (${url})`, { cat: 4 });
                             state.lastActivity.toby.interviews = new Date().toISOString();
-                            const interviewScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
+                            const interviewScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, timeout: 1000, progress: screenshotLog });
                             const { discord, socials } = posts.interview({ firstCheck, url, name, image: interviewScreenshot });
                             const channel = await getChannel(config.channels.toby);
                             const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
@@ -336,7 +336,7 @@ const checkers = {
                             const [title, description] = a.text().split('\n').map(s => s.trim()).filter(Boolean);
                             logger.log(`New update! (${url})\n    ${title}\n    ${description}`, { cat: 4 });
                             state.lastActivity.toby.updates = new Date().toISOString();
-                            const updateScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
+                            const updateScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, timeout: 1000, progress: screenshotLog });
                             const { discord, socials } = posts.update({ firstCheck, url, title, description, image: updateScreenshot });
                             const channel = await getChannel(config.channels.toby);
                             const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
