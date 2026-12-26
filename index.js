@@ -249,7 +249,7 @@ const checkers = {
                             const [title, description] = a.text().split('\n').map(s => s.trim()).filter(Boolean);
                             logger.log(`New newsletter! (${url})\n    ${title}\n    ${description}`, { cat: 4 });
                             state.lastActivity.toby.newsletters = new Date().toISOString();
-                            const newsletterScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, timeout: 1000, progress: screenshotLog });
+                            const newsletterScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
                             const { discord, socials } = posts.newsletter({ firstCheck, url, title, description, image: newsletterScreenshot });
                             const channel = await getChannel(config.channels.toby);
                             const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
@@ -278,7 +278,7 @@ const checkers = {
                             const name = a.contents().filter((_, node) => node.type === "text").text().trim();
                             logger.log(`New comic! "${name}" (${url})`, { cat: 4 });
                             state.lastActivity.toby.comics = new Date().toISOString();
-                            const comicScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, timeout: 1000, progress: screenshotLog });
+                            const comicScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
                             const { discord, socials } = posts.comic({ firstCheck, url, name, image: comicScreenshot });
                             const channel = await getChannel(config.channels.toby);
                             const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
@@ -307,7 +307,7 @@ const checkers = {
                             const name = a.contents().filter((_, node) => node.type === "text").text().trim();
                             logger.log(`New interview! "${name}" (${url})`, { cat: 4 });
                             state.lastActivity.toby.interviews = new Date().toISOString();
-                            const interviewScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, timeout: 1000, progress: screenshotLog });
+                            const interviewScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
                             const { discord, socials } = posts.interview({ firstCheck, url, name, image: interviewScreenshot });
                             const channel = await getChannel(config.channels.toby);
                             const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
@@ -336,7 +336,7 @@ const checkers = {
                             const [title, description] = a.text().split('\n').map(s => s.trim()).filter(Boolean);
                             logger.log(`New update! (${url})\n    ${title}\n    ${description}`, { cat: 4 });
                             state.lastActivity.toby.updates = new Date().toISOString();
-                            const updateScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, timeout: 1000, progress: screenshotLog });
+                            const updateScreenshot = await screenshot(url, { filename: filename(url), width: 720, height: 720, progress: screenshotLog });
                             const { discord, socials } = posts.update({ firstCheck, url, title, description, image: updateScreenshot });
                             const channel = await getChannel(config.channels.toby);
                             const msg = await channel.send({ content: `-# ||<@&${config.roles.toby[0]}>||`, ...discord });
@@ -458,7 +458,7 @@ const checkers = {
                             const url = `https://x.com/${canonTweet.user.username}/status/${canonTweet.id}`;
                             logger.log(`New ${isRetweet ? "re" : ""}tweet by ${config.twitter[account]}! ${canonUrl}`, { cat: 6 });
                             state.lastActivity.twitter[config.twitter[account]] = new Date().toISOString();
-                            const tweetScreenshot = await screenshot(canonUrl, { progress: screenshotLog, element: "div.contents > :nth-child(1)", cookies });
+                            const tweetScreenshot = await screenshot(canonUrl, { progress: screenshotLog, element: "div.contents > div", cookies });
                             const { discord, socials } = posts.twitterPost({ firstTweetCheck, name: config.twitter[account], url, image: tweetScreenshot, text: canonTweet.text, isRetweet });
                             const channel = await getChannel(config.channels.twitter);
                             const message = await channel.send({ content: `-# ||<@&${config.roles.twitter[0]}>||`, ...discord });
@@ -660,9 +660,10 @@ const runBluesky = async () => {
 // server
 const attemptLog = {};
 const authenticate = (authHeader) => {
+    if (!process.env.USERNAME || !process.env.PASSWORD) return false;
     if (!authHeader || !authHeader.startsWith('Basic ')) return false;
     const credentials = Buffer.from(authHeader.split(' ')[1], 'base64').toString('utf-8');
-    return validateCredentials(credentials, `${process.env.USERNAME ?? ""}:${process.env.PASSWORD ?? ""}`);
+    return validateCredentials(credentials, `${process.env.USERNAME}:${process.env.PASSWORD}`);
 };
 
 app.get("/health", (_, res) => res.sendStatus(200));
@@ -701,6 +702,15 @@ io.on("connection", sock => {
         logger.read();
         io.emit("LOGS", requestSafeLogs(false));
     });
+    sock.on("EVAL", async str => {
+        logger.log(`> ${str}`);
+        try {
+            const r = await eval(str);
+            logger.log(JSON.stringify(r, (_, v) => typeof v === 'function' ? v + '' : v, 2));
+        } catch (error) {
+            logger.log(`Error evaluating \`${str}\``, { error });
+        };
+    });
 });
 
 setInterval(() => {
@@ -726,7 +736,7 @@ const check = async (key) => {
 };
 
 (async () => {
-    logger.log("Hello World!");
+    logger.log(`Hello World! Running version ${version} of deltastalker`);
     const PORT = Number(process.env.PORT) || 1111; // WHETHER 11 HOURS OR 11 YEARS, DELTARUNE WILL BE WAITING.
     server.listen(PORT, () => logger.log(`Live on http://localhost:${PORT}`));
     await client.login(process.env.DISCORD_TOKEN);

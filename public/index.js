@@ -1,6 +1,5 @@
 const $ = s => document.querySelector(s);
 const logsDiv = $("#logs");
-const now = $("#now");
 const stateEl = $("#state");
 const sessionEl = $("#session");
 const configEl = $("#config");
@@ -12,6 +11,7 @@ const filterBtn = $("#filter");
 const clearBtn = $("#clear");
 const bottomBtn = $("#bottom");
 const closeFilterBtn = $("#close-filter");
+const evalInput = $("#eval");
 
 const categories = {};
 const styleEl = document.createElement("style");
@@ -117,24 +117,19 @@ const addLog = ({ timestamp, data, category, error, warning }) => {
 
 const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 const formatRelativeTime = (isoString) => {
-  const target = new Date(isoString).getTime();
-  const diffSeconds = Math.round((target - Date.now()) / 1000);
-  if (Math.abs(diffSeconds) < 60) return rtf.format(diffSeconds, "second");
-  const diffMinutes = Math.round(diffSeconds / 60);
-  if (Math.abs(diffMinutes) < 60) return rtf.format(diffMinutes, "minute");
-  const diffHours = Math.round(diffMinutes / 60);
-  if (Math.abs(diffHours) < 24) return rtf.format(diffHours, "hour");
-  const diffDays = Math.round(diffHours / 24);
-  return rtf.format(diffDays, "day");
+    const target = new Date(isoString).getTime();
+    const diffSeconds = Math.round((target - Date.now()) / 1000);
+    if (Math.abs(diffSeconds) < 60) return rtf.format(diffSeconds, "second");
+    const diffMinutes = Math.round(diffSeconds / 60);
+    if (Math.abs(diffMinutes) < 60) return rtf.format(diffMinutes, "minute");
+    const diffHours = Math.round(diffMinutes / 60);
+    if (Math.abs(diffHours) < 24) return rtf.format(diffHours, "hour");
+    const diffDays = Math.round(diffHours / 24);
+    return rtf.format(diffDays, "day");
 };
 const refreshTimestamps = () => document.querySelectorAll("time[datetime]").forEach(el => el.setAttribute("title", formatRelativeTime(el.getAttribute("datetime"))));
 refreshTimestamps();
 setInterval(refreshTimestamps, 10000);
-setInterval(() => { 
-    const timestamp = new Date().toISOString();
-    now.textContent = timestamp;
-    now.setAttribute("datetime", timestamp);
-}, 200);
 bottomBtn.addEventListener("click", () => logsDiv.scrollTop = logsDiv.scrollHeight);
 
 const socket = io();
@@ -177,6 +172,14 @@ socket.on("CONFIG", config => {
     configEl.textContent = JSON.stringify(config, null, 2);
     configEl.removeAttribute("data-highlighted");
     hljs.highlightElement(configEl);
+});
+evalInput.addEventListener("keydown", (e) => {
+    if (e.key === 'Enter' && !e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    const code = evalInput.value.trim();
+    if (!code) return;
+    socket.emit("EVAL", code);
+    evalInput.value = "";
 });
 clearBtn.addEventListener("click", () => {
     if (!confirm("clear last logs?")) return;

@@ -14,7 +14,7 @@ const moduleDir = dirname(fileURLToPath(import.meta.url));
 const scriptPath = resolve(moduleDir, "watermarker.py");
 const dogcheck = resolve(moduleDir, "dogcheck.png");
 let queue = Promise.resolve();
-async function takeScreenshot(url, { filename = `${randomUUID()}`, width = 1920, height = 1080, fullPage = false, timeout, element, cookies, evalme, progress = (data, error) => { } }) {
+async function takeScreenshot(url, { filename = `${randomUUID()}`, width = 1920, height = 1080, fullPage = false, timeout = 0, element, cookies, evalme, progress = (data, error) => { } }) {
     mkdirSync("./screenshots/", { recursive: true });
     progress("launching...");
     const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled'] });
@@ -35,10 +35,8 @@ async function takeScreenshot(url, { filename = `${randomUUID()}`, width = 1920,
         };
         progress(`going to URL (${url})...`);
         await page.goto(url, { waitUntil: 'domcontentloaded' });
-        if (timeout) {
-            progress(`waiting for ${timeout / 1000}s...`);
-            await sleep(timeout);
-        };
+        if (timeout) progress(`waiting for ${timeout / 1000}s...`);
+        await sleep(timeout + 1000); // tolerance
         let target = page;
         if (element) {
             progress("waiting for element to load...");

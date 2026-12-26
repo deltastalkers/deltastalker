@@ -203,6 +203,7 @@ button {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
 }
 
 .hljs {
@@ -319,6 +320,22 @@ input:checked+.slider:before {
     flex: 1;
     border-bottom: 1px dashed currentColor;
     margin: auto;
+}
+
+.input {
+    display: flex;
+    flex-direction: row;
+    gap: 1em;
+    justify-content: flex-start;
+    z-index: 1;
+}
+
+textarea {
+    background: none;
+    border: none;
+    outline: none;
+    color: var(--text);
+    font-family: inherit;
 }
 
 /* HLJS */
