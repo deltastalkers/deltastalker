@@ -174,7 +174,7 @@ socket.on("CONFIG", config => {
     hljs.highlightElement(configEl);
 });
 evalInput.addEventListener("keydown", (e) => {
-    if (e.key === 'Enter' && !e.shiftKey || e.isComposing) return;
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
     e.preventDefault();
     const code = evalInput.value.trim();
     if (!code) return;
